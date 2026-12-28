@@ -12,6 +12,10 @@ import com.curioloop.yum4j.quad.ode.ODE;
  * <p>Difference table D layout: {@code D[k*n + i]} = i-th component of k-th order difference (k=0..MAX_ORDER+2).</p>
  */
 public class BDFCore extends ImplicitCore<BDFPool> {
+    /** Order of the interpolant, which may differ from the order selected for the next step. */
+    private int acceptedOrder;
+    /** Deferred changeD factor; zero means the difference table needs no rescaling. */
+    private double pendingScale;
 
     // -----------------------------------------------------------------------
     // Constants (corresponding to scipy bdf.py)
@@ -128,7 +132,7 @@ public class BDFCore extends ImplicitCore<BDFPool> {
         for (int i = 0; i < n; i++) {
             D[n + i] = this.f[i] * this.hAbs * this.direction;
         }
-        // D[2..MAX_ORDER+2] = 0 (already zero-initialized by ensure)
+        java.util.Arrays.fill(D, 2 * n, (MAX_ORDER + 3) * n, 0.0);
 
         this.order       = 1;
         this.nEqualSteps = 0;
@@ -147,6 +151,10 @@ public class BDFCore extends ImplicitCore<BDFPool> {
     protected boolean step() {
         double t   = this.t;
         double[] D = ws.D;
+        if (pendingScale != 0) {
+            changeD(D, order, pendingScale);
+            pendingScale = 0;
+        }
 
         double minStep = 10.0 * Math.ulp(t);
 
@@ -312,8 +320,7 @@ public class BDFCore extends ImplicitCore<BDFPool> {
             nfev++;
             this.hAbs = hAbs;
 
-            // Update interpolation coefficients (dense output)
-            saveDenseOutput(h, order);
+            acceptedOrder = order;
 
             // Order selection (after order+1 consecutive equal-size steps)
             if (nEqualSteps < order + 1) {
@@ -367,7 +374,8 @@ public class BDFCore extends ImplicitCore<BDFPool> {
 
             double factor = Math.min(MAX_FACTOR, safety * maxFactor);
             hAbs *= factor;
-            changeD(D, order, factor);
+            // Keep the accepted differences available for interpolation until the next step.
+            pendingScale = factor;
             nEqualSteps = 0;
             luValid = false;
 
@@ -379,12 +387,47 @@ public class BDFCore extends ImplicitCore<BDFPool> {
     }
 
     // -----------------------------------------------------------------------
-    // interpolate — delegates to BDFPool
+    // Interpolate directly from the accepted differences.
     // -----------------------------------------------------------------------
 
     @Override
     protected void interpolate(double t, double[] out) {
-        ws.interpolate(t, out);
+        evaluate(t, tOld, this.t, n, acceptedOrder, ws.D, 0, out);
+    }
+
+    @Override
+    protected int snapshotSize() {
+        return 1 + (acceptedOrder + 1) * n;
+    }
+
+    /** Store [order, D[0], ..., D[order]]; the step boundaries determine the signed step size. */
+    @Override
+    protected void writeSnapshot(double[] dst, int offset) {
+        dst[offset] = acceptedOrder;
+        System.arraycopy(ws.D, 0, dst, offset + 1, snapshotSize() - 1);
+    }
+
+    /**
+     * Evaluates the Newton backward difference polynomial (SciPy {@code BdfDenseOutput}).
+     * With {@code h = end - start}, the basis and solution are
+     * <pre>
+     * p[0]   = 1
+     * p[k+1] = p[k] * (t - (end - k*h)) / ((k+1)*h)
+     * y(t)   = sum(D[k] * p[k], k = 0..order)
+     * </pre>
+     * {@code off} points to D[0] in the live table or a saved block. Accumulating one
+     * product at a time avoids a temporary basis array for each interpolation query.
+     */
+    public static void evaluate(double t, double start, double end, int n, int order,
+                                double[] d, int off, double[] out) {
+        double h = end - start;
+        double product = 1;
+        System.arraycopy(d, off, out, 0, n);
+        for (int k = 0; k < order; k++) {
+            product *= (t - (end - h * k)) / (h * (k + 1));
+            off += n;
+            for (int i = 0; i < n; i++) out[i] += d[off + i] * product;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -484,41 +527,6 @@ public class BDFCore extends ImplicitCore<BDFPool> {
 
         bdfConverged = converged;
         bdfIter      = k + 1;
-    }
-
-    /**
-     * Writes dense output coefficients to ws.interpCoeffs.
-     * Format: [h, order, t_shift[0..order-1], denom[0..order-1], D[0..order] flat]
-     * Corresponds to scipy BdfDenseOutput.__init__:
-     *   t_shift[k] = t - h * k  (k=0..order-1)
-     *   denom[k]   = h * (1 + k)
-     */
-    private void saveDenseOutput(double h, int order) {
-        // coefficient array size: 2 + 2*order + (order+1)*n
-        int coeffSize = 2 + 2 * order + (order + 1) * n;
-        if (ws.interpCoeffs == null || ws.interpCoeffs.length < coeffSize) {
-            ws.interpCoeffs = new double[coeffSize];
-        }
-
-        double tCur = this.t;
-        ws.interpCoeffs[0] = h;
-        ws.interpCoeffs[1] = order;
-
-        for (int k = 0; k < order; k++) {
-            ws.interpCoeffs[2 + k]         = tCur - h * k;   // t_shift[k]
-            ws.interpCoeffs[2 + order + k] = h * (1.0 + k);  // denom[k]
-        }
-
-        // D[0..order] flat (n elements per row)
-        int dOffset = 2 + 2 * order;
-        double[] D = ws.D;
-        for (int k = 0; k <= order; k++) {
-            System.arraycopy(D, k * n, ws.interpCoeffs, dOffset + k * n, n);
-        }
-
-        ws.tOld = this.tOld;
-        ws.tCur = tCur;
-        ws.n    = n;
     }
 
     // -----------------------------------------------------------------------

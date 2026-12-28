@@ -1,17 +1,12 @@
 package com.curioloop.yum4j.stats.test;
 
 import com.curioloop.yum4j.linalg.Decomposer;
-import com.curioloop.yum4j.linalg.Regressor;
 import com.curioloop.yum4j.linalg.blas.BLAS;
 import com.curioloop.yum4j.linalg.mat.GEVD;
 import com.curioloop.yum4j.linalg.mat.GGEVD;
-import com.curioloop.yum4j.linalg.reg.OLS;
+import com.curioloop.yum4j.linalg.mat.SVD;
 import com.curioloop.yum4j.math.VectorOps;
 import java.util.Arrays;
-
-import static com.curioloop.yum4j.linalg.Regressor.Opts.FITNESS;
-import static com.curioloop.yum4j.linalg.Regressor.Opts.NO_CONST;
-import static com.curioloop.yum4j.linalg.Regressor.Opts.PINV;
 
 /**
  * Johansen cointegration test for a row-major multivariate time-series matrix.
@@ -51,7 +46,8 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
                                 int detOrder, int kArDiff) {
         validateInput(endog, observations, equations, detOrder, kArDiff);
 
-        double[] detrended = detrend(endog, observations, equations, detOrder);
+        double[] detrended = detOrder == -1 ? endog : endog.clone();
+        if (detOrder >= 0) trend(observations, detOrder).residualize(detrended, equations, detOrder + 1);
         double[] differences = diff(detrended, observations, equations);
         int differenceRows = observations - 1;
         int rows = differenceRows - kArDiff;
@@ -59,17 +55,22 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
             throw new IllegalArgumentException("insufficient observations for Johansen test");
         }
 
-        int filterOrder = detOrder > -1 ? 0 : detOrder;
-        double[] laggedDifferences = lagMatrix(differences, differenceRows, equations, kArDiff);
-        if (kArDiff > 0) laggedDifferences = detrend(laggedDifferences, rows, equations * kArDiff, filterOrder);
-
-        double[] trimmedDifferences = sliceRows(differences, differenceRows, equations, kArDiff, rows);
-        trimmedDifferences = detrend(trimmedDifferences, rows, equations, filterOrder);
-        double[] r0t = residualize(trimmedDifferences, rows, equations, laggedDifferences, equations * kArDiff);
-
-        double[] laggedLevels = sliceRows(detrended, observations, equations, 1, rows);
-        laggedLevels = detrend(laggedLevels, rows, equations, filterOrder);
-        double[] rkt = residualize(laggedLevels, rows, equations, laggedDifferences, equations * kArDiff);
+        double[] r0t = sliceRows(differences, differenceRows, equations, kArDiff, rows);
+        double[] rkt = sliceRows(detrended, observations, equations, 1, rows);
+        SVD constant = detOrder >= 0 ? trend(rows, 0) : null;
+        if (constant != null) {
+            constant.residualize(r0t, equations, 1);
+            constant.residualize(rkt, equations, 1);
+        }
+        if (kArDiff > 0) {
+            double[] lagged = lagMatrix(differences, differenceRows, equations, kArDiff);
+            int columns = equations * kArDiff;
+            if (constant != null) constant.residualize(lagged, columns, 1);
+            SVD projection = leftBasis(lagged, rows, columns);
+            int rank = projection.rank(Math.max(1e-15, Math.max(rows, columns) * Math.ulp(1.0)));
+            projection.residualize(r0t, equations, rank);
+            projection.residualize(rkt, equations, rank);
+        }
 
         double[] skk = crossProduct(rkt, rkt, rows, equations, equations, 1.0 / rows);
         double[] sk0 = crossProduct(rkt, r0t, rows, equations, equations, 1.0 / rows);
@@ -143,9 +144,13 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
         throw new IllegalArgumentException("significance must be 0.10, 0.05, or 0.01");
     }
 
-    private static double[] detrend(double[] matrix, int rows, int columns, int order) {
-        if (order == -1 || columns == 0) return matrix.clone();
-        if (order < -1) throw new IllegalArgumentException("unsupported trend order");
+    private static SVD leftBasis(double[] design, int rows, int columns) {
+        SVD svd = Decomposer.svd(design, rows, columns, SVD.Opts.WANT_U);
+        if (!svd.ok()) throw new ArithmeticException("Johansen projection SVD failed");
+        return svd;
+    }
+
+    private static SVD trend(int rows, int order) {
         int trendColumns = order + 1;
         double[] trend = new double[rows * trendColumns];
         for (int row = 0; row < rows; row++) {
@@ -155,15 +160,7 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
                 trend[row * trendColumns + column] = power == 0 ? 1.0 : Math.pow(location, power);
             }
         }
-        double[] residual = new double[rows * columns];
-        var pool = new OLS.Pool();
-        for (int column = 0; column < columns; column++) {
-            double[] response = column(matrix, rows, columns, column);
-            var ols = Regressor.ols(response, trend.clone(), rows, trendColumns, pool, PINV, FITNESS);
-            double[] columnResidual = ols.residual(false);
-            BLAS.dcopy(rows, columnResidual, 0, 1, residual, column, columns);
-        }
-        return residual;
+        return leftBasis(trend, rows, trendColumns);
     }
 
     private static double[] diff(double[] matrix, int rows, int columns) {
@@ -187,21 +184,6 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
             }
         }
         return out;
-    }
-
-    private static double[] residualize(double[] response, int rows, int responseColumns,
-                                        double[] regressors, int regressorColumns) {
-        if (regressorColumns == 0) return response.clone();
-        double[] residual = new double[rows * responseColumns];
-        var pool = new OLS.Pool();
-        for (int column = 0; column < responseColumns; column++) {
-            double[] responseColumn = column(response, rows, responseColumns, column);
-            var ols = Regressor.ols(responseColumn, regressors.clone(), rows, regressorColumns, pool,
-                    PINV, FITNESS, NO_CONST);
-            double[] columnResidual = ols.residual(false);
-            BLAS.dcopy(rows, columnResidual, 0, 1, residual, column, responseColumns);
-        }
-        return residual;
     }
 
     private static double[] sigMatrix(double[] sk0, double[] s00, int size) {
@@ -318,12 +300,6 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
         for (int row = 0; row < rowCount; row++) {
             System.arraycopy(matrix, (startRow + row) * columns, out, row * columns, columns);
         }
-        return out;
-    }
-
-    private static double[] column(double[] matrix, int rows, int columns, int column) {
-        double[] out = new double[rows];
-        BLAS.dcopy(rows, matrix, column, columns, out, 0, 1);
         return out;
     }
 

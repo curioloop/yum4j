@@ -16,6 +16,50 @@ class SVDTest {
     private static final double EPSILON = 1e-8;
 
     @Test
+    void multipleRhsReuseWorkspaceAndAllowInPlaceSolve() {
+        SVD svd = SVD.decompose(new double[]{4, 0, 0, 2}, 2, 2);
+        int nrhs = svd.pool().work().length + 1;
+        double[] b = new java.util.Random(42).doubles(2 * nrhs).toArray();
+        double[] original = b.clone();
+        assertThat(svd.solveMultiple(b, b, nrhs, 2)).isSameAs(b);
+        double[] work = svd.pool().work();
+        for (int j = 0; j < nrhs; j++) {
+            assertEquals(original[j] / 4, b[j], EPSILON);
+            assertEquals(original[nrhs + j] / 2, b[nrhs + j], EPSILON);
+        }
+        svd.solveMultiple(original, b, nrhs, 0);
+        assertThat(b).containsOnly(0.0);
+        svd.project(original, nrhs, 1);
+        assertThat(svd.pool().work()).isSameAs(work);
+    }
+
+    @Test
+    void leftOnlyProjectionAndResidualAreComplementary() {
+        SVD svd = SVD.decompose(new double[]{2, 0, 0, 1, 0, 0}, 3, 2, SVD.SVD_WANT_U, null);
+        double[] b = {1, 2, 3, 4, 5, 6};
+        double[] fitted = b.clone();
+        svd.project(fitted, 2, 1);
+        svd.residualize(b, 2, 1);
+        assertThat(fitted).containsExactly(1, 2, 0, 0, 0, 0);
+        assertThat(b).containsExactly(0, 0, 3, 4, 5, 6);
+        svd.residualize(b, 2, 0);
+        assertThat(b).containsExactly(0, 0, 3, 4, 5, 6);
+        svd.project(b, 2, 0);
+        assertThat(b).containsOnly(0.0);
+        assertThatThrownBy(() -> svd.solveMultiple(b, null, 2, 1)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> svd.project(svd.U(), 2, 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> svd.residualize(b, 2, 3)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rankIgnoresUnusedSingularValuesAfterPoolReuse() {
+        SVD.Pool pool = SVD.workspace();
+        SVD.decompose(new double[]{3, 0, 0, 2}, 2, 2, SVD.SVD_ALL, pool);
+        SVD smaller = SVD.decompose(new double[]{1}, 1, 1, SVD.SVD_ALL, pool);
+        assertEquals(1, smaller.rank());
+    }
+
+    @Test
     void blockedInPlaceSolveRecoversKnownVector() {
         int n = 259;
         double[] a = new java.util.Random(42).doubles(n * n, -1, 1).toArray();

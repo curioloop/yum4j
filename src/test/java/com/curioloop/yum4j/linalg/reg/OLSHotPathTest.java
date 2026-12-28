@@ -1,6 +1,7 @@
 package com.curioloop.yum4j.linalg.reg;
 
 import com.curioloop.yum4j.linalg.Regressor;
+import com.curioloop.yum4j.linalg.mat.SVD;
 import org.junit.jupiter.api.Test;
 
 import java.util.Random;
@@ -8,6 +9,36 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OLSHotPathTest {
+    @Test
+    void reusedProjectionMatchesColumnFitsIncludingRankDeficientAndWideDesigns() {
+        Random rng = new Random(42);
+        for (int k : new int[]{3, 12}) {
+            int n = 9;
+            double[] x = rng.doubles(n * k).toArray();
+            for (int i = 0; i < n; i++) x[i * k + 1] = x[i * k];
+            SVD projection = SVD.decompose(x.clone(), n, k, SVD.SVD_WANT_U, null);
+            SVD model = SVD.decompose(x.clone(), n, k);
+            int rank = model.rank(Math.max(1e-15, Math.max(n, k) * Math.ulp(1.0)));
+            for (int m : new int[]{4, 1}) {
+                double[] y = rng.doubles(n * m).toArray();
+                double[] actual = y.clone();
+                double[] beta = model.solveMultiple(y, null, m, rank);
+                assertEquals(k * m, beta.length);
+                projection.residualize(actual, m, rank);
+                for (int j = 0; j < m; j++) {
+                    double[] column = new double[n];
+                    for (int i = 0; i < n; i++) column[i] = y[i * m + j];
+                    var fit = Regressor.ols(column, x.clone(), n, k,
+                            Regressor.Opts.PINV, Regressor.Opts.FITNESS, Regressor.Opts.NO_CONST);
+                    double[] expected = fit.residual(false);
+                    for (int i = 0; i < n; i++) assertEquals(expected[i], actual[i * m + j], 1e-12);
+                    double[] params = Regressor.ols(column, x.clone(), n, k,
+                            Regressor.Opts.PINV, Regressor.Opts.PARAMS, Regressor.Opts.NO_CONST).params();
+                    for (int i = 0; i < k; i++) assertEquals(params[i], beta[i * m + j], 1e-12);
+                }
+            }
+        }
+    }
 
     @Test
     void qrAndSvdAgreeForTallFullRankDesign() {

@@ -215,13 +215,7 @@ public final class SVD implements Decomposition {
         if (s == null || s.length == 0 || s[0] <= 0) return 0;
         double threshold = rcond * s[0];
         int r = 0;
-        for (double value : s) {
-            if (value > threshold) {
-                r++;
-            } else {
-                break;
-            }
-        }
+        while (r < min(m, n) && s[r] > threshold) r++;
         return r;
     }
 
@@ -247,6 +241,73 @@ public final class SVD implements Decomposition {
     public double[] solve(double[] b, double[] x) {
         int rank = rank();
         return solve(b, x, rank);
+    }
+
+    /**
+     * Solve for the minimum-norm coefficients of a row-major m x nrhs matrix B.
+     * Returns an n x nrhs matrix, reusing X (possibly B) if large enough.
+     * Both singular vector sets are required. Inputs and outputs must not alias
+     * the factors or workspace.
+     */
+    public double[] solveMultiple(double[] b, double[] x, int nrhs, int rank) {
+        if (VT == null) throw new IllegalStateException("SVD solve requires VT");
+        if (x != null) checkBuffer(x);
+        double[] coeff = coordinates(b, nrhs, rank);
+        int size = Math.multiplyExact(n, nrhs);
+        if (x == null || x.length < size) x = new double[size];
+        if (rank == 0) {
+            BLAS.dset(size, 0, x, 0, 1);
+            return x;
+        }
+        for (int i = 0; i < rank; i++) {
+            double sigma = s[i];
+            for (int j = 0; j < nrhs; j++) coeff[i * nrhs + j] /= sigma;
+        }
+        BLAS.dgemm(BLAS.Trans.Trans, BLAS.Trans.NoTrans, n, nrhs, rank,
+                1, VT, 0, n, coeff, 0, nrhs, 0, x, 0, nrhs);
+        return x;
+    }
+
+    /** Replace row-major B (m x nrhs) with its projection onto the first rank columns of U. */
+    public void project(double[] b, int nrhs, int rank) {
+        applyProjection(b, nrhs, rank, false);
+    }
+
+    /** Subtract the projection onto the first rank columns of U from row-major B in place. */
+    public void residualize(double[] b, int nrhs, int rank) {
+        applyProjection(b, nrhs, rank, true);
+    }
+
+    private void applyProjection(double[] b, int nrhs, int rank, boolean residual) {
+        double[] coeff = coordinates(b, nrhs, rank);
+        if (rank == 0) {
+            if (!residual) BLAS.dset(m * nrhs, 0, b, 0, 1);
+            return;
+        }
+        BLAS.dgemm(BLAS.Trans.NoTrans, BLAS.Trans.NoTrans, m, nrhs, rank,
+                residual ? -1 : 1, U, 0, uCols(), coeff, 0, nrhs, residual ? 1 : 0, b, 0, nrhs);
+    }
+
+    private double[] coordinates(double[] b, int nrhs, int rank) {
+        if (!ok || U == null) throw new IllegalStateException("SVD projection requires U");
+        if (rank < 0 || rank > min(m, n)) throw new IllegalArgumentException("Invalid SVD rank");
+        if (nrhs <= 0 || b == null || b.length < (long) m * nrhs) {
+            throw new IllegalArgumentException("B must contain m x nrhs entries");
+        }
+        checkBuffer(b);
+        pool.ensureWork(rank * nrhs);
+        double[] coeff = pool.work();
+        if (rank > 0) {
+            BLAS.dgemm(BLAS.Trans.Trans, BLAS.Trans.NoTrans, rank, nrhs, m,
+                    1, U, 0, uCols(), b, 0, nrhs, 0, coeff, 0, nrhs);
+        }
+        return coeff;
+    }
+
+    private void checkBuffer(double[] buffer) {
+        if (buffer == U || buffer == VT || buffer == s || buffer == pool.work()) {
+            throw new IllegalArgumentException("Matrix aliases SVD factors or workspace");
+        }
     }
 
     /**

@@ -22,6 +22,11 @@ public final class Transform {
     private Transform() {
     }
 
+    /** Smallest 2,3,5-smooth real transform length at least {@code minimum}. */
+    public static int nextFastRealLength(int minimum) {
+        return Math.toIntExact(FftUtil.goodSizeReal(minimum));
+    }
+
     // ── Factory methods for prepared (reusable) plans ──────────────────
 
     /**

@@ -1,6 +1,5 @@
 package com.curioloop.yum4j.stats.tool;
 
-import com.curioloop.yum4j.fft.Transform;
 import com.curioloop.yum4j.math.VectorOps;
 
 import java.util.Arrays;
@@ -47,6 +46,23 @@ public final class AutoCovariance {
      */
     public static double[] compute(double[] x, boolean adjusted, boolean demean,
                                    boolean fft, MissingPolicy missing, Integer nLag) {
+        return compute(x, adjusted, demean, fft, missing, nLag, null);
+    }
+
+    /** Automatically choose dot products or FFT according to the requested lag range. */
+    public static double[] compute(double[] x, boolean adjusted, boolean demean,
+                                   MissingPolicy missing, Integer nLag) {
+        return estimate(x, adjusted, demean, null, missing, nLag, null);
+    }
+
+    /** Reuse caller-owned FFT scratch without retaining or modifying the input. */
+    public static double[] compute(double[] x, boolean adjusted, boolean demean, boolean fft,
+                                   MissingPolicy missing, Integer nLag, Correlate.Workspace workspace) {
+        return estimate(x, adjusted, demean, fft || nLag == null, missing, nLag, workspace);
+    }
+
+    private static double[] estimate(double[] x, boolean adjusted, boolean demean, Boolean fft,
+                                     MissingPolicy missing, Integer nLag, Correlate.Workspace workspace) {
         if (x.length == 0) {
             throw new IllegalArgumentException("input array x cannot be empty");
         }
@@ -58,68 +74,58 @@ public final class AutoCovariance {
         }
 
         double[] notMaskInt = null; // 1.0 for non-NaN, 0.0 for NaN
-        if (hasMissing) {
+        if (hasMissing && missing == MissingPolicy.DROP) {
+            x = dropNaN(x);
+        } else if (hasMissing) {
             notMaskInt = new double[x.length];
+            x = x.clone();
             for (int i = 0; i < x.length; i++) {
-                notMaskInt[i] = Double.isNaN(x[i]) ? 0.0 : 1.0;
+                if (Double.isNaN(x[i])) x[i] = 0.0;
+                else notMaskInt[i] = 1.0;
             }
-            if (missing == MissingPolicy.DROP) {
-                x = dropNaN(x); // already a fresh array
-            } else if (missing == MissingPolicy.CONSERVATIVE) {
-                x = Arrays.copyOf(x, x.length);
-                for (int i = 0; i < x.length; i++) {
-                    if (Double.isNaN(x[i])) x[i] = 0.0;
-                }
-            } else {
-                x = Arrays.copyOf(x, x.length);
-            }
-        } else if (demean) {
-            // demean mutates x in-place via addConst; defensive copy required.
-            // When demean=false and no missing, x is only read (VectorOps.dot / FFT pad)
-            // so the copy can be skipped — the public API's "not modified" contract
-            // is preserved.
-            x = Arrays.copyOf(x, x.length);
         }
 
         // ── Demean ────────────────────────────────────────────────────
-        if (demean) {
-            double mean;
-            if (notMaskInt == null) {
-                mean = VectorOps.mean(x);
-            } else {
-                mean = VectorOps.sum(x) / VectorOps.sum(notMaskInt);
-            }
-            VectorOps.addConst(-mean, x);
-            if (hasMissing && missing == MissingPolicy.CONSERVATIVE) {
-                for (int i = 0; i < x.length; i++) x[i] *= notMaskInt[i];
-            }
-        }
-
         int n = x.length;
+        if (n == 0 && nLag == null) return x; // DROP removed every observation.
         int lagLen = (nLag == null) ? n - 1 : nLag;
-        if (lagLen > n - 1) {
-            throw new IllegalArgumentException("nLag must be smaller than nobs - 1");
+        if (lagLen < 0 || lagLen >= n) {
+            throw new IllegalArgumentException("nLag must be between 0 and nobs - 1");
+        }
+        double count = notMaskInt == null ? n : VectorOps.sum(notMaskInt);
+        double mean = demean ? VectorOps.sum(x) / count : 0.0;
+        if (demean && notMaskInt != null) {
+            for (int i = 0; i < n; i++) x[i] = (x[i] - mean) * notMaskInt[i];
+            mean = 0.0;
         }
 
-        // ── Direct path (only when fft=false and nLag is specified) ───
-        // When nLag is null (all lags requested), the direct correlate path is O(n²).
-        // FFT is always faster for full-length computation, so we upgrade automatically.
-        if (!fft && nLag != null) {
-            return directAcov(x, n, lagLen, adjusted, notMaskInt, missing);
+        long pairs = (lagLen + 1L) * (2L * n - lagLen) / 2;
+        boolean large = Correlate.preferFft(pairs, (long) n + lagLen);
+        boolean useFft = fft == null ? large : fft;
+        double[] acov;
+        if (useFft) {
+            if (workspace == null) workspace = new Correlate.Workspace();
+            acov = Arrays.copyOf(fftAcov(x, lagLen, mean, workspace), lagLen + 1);
+        } else {
+            if (mean != 0.0) {
+                if (!hasMissing) x = x.clone();
+                VectorOps.addConst(-mean, x);
+            }
+            acov = new double[lagLen + 1];
+            for (int i = 0; i <= lagLen; i++) acov[i] = VectorOps.dot(x, i, x, 0, n - i);
         }
-
-        // ── FFT path ──────────────────────────────────────────────────
-        // fftAcov returns exactly lagLen+1 values — no separate truncation pass.
-        double[] acov = fftAcov(x, n, lagLen);
-
-        // Divide by denominator (inlined; no 2n-1 scratch array needed).
-        if (notMaskInt != null && missing == MissingPolicy.CONSERVATIVE && adjusted) {
-            divideByConservativeDenominator(acov, lagLen, notMaskInt, n);
+        if (notMaskInt != null && adjusted) {
+            // Pair counts are integers; round FFT noise before testing for zero.
+            double[] counts = useFft && large ? fftAcov(notMaskInt, lagLen, 0.0, workspace) : null;
+            for (int i = 0; i <= lagLen; i++) {
+                double div = counts == null ? VectorOps.dot(notMaskInt, i, notMaskInt, 0, n - i)
+                        : Math.rint(counts[i]);
+                if (div != 0.0) acov[i] /= div;
+            }
         } else if (adjusted) {
             for (int i = 0; i <= lagLen; i++) acov[i] /= (n - i);
         } else {
-            double s = (notMaskInt != null) ? VectorOps.sum(notMaskInt) : n;
-            VectorOps.scal(1.0 / s, acov, 0, lagLen + 1);
+            VectorOps.scal(1.0 / count, acov, 0, lagLen + 1);
         }
 
         return acov;
@@ -127,71 +133,17 @@ public final class AutoCovariance {
 
     // ── Private helpers ───────────────────────────────────────────────
 
-    private static double[] directAcov(double[] x, int n, int lagLen,
-                                        boolean adjusted, double[] notMaskInt,
-                                        MissingPolicy missing) {
-        double[] acov = new double[lagLen + 1];
-        acov[0] = VectorOps.dot(x, 0, x, 0, n);
-        for (int i = 1; i <= lagLen; i++) {
-            acov[i] = VectorOps.dot(x, i, x, 0, n - i);
+    private static double[] fftAcov(double[] x, int lagLen, double mean, Correlate.Workspace ws) {
+        // n + lagLen prevents circular wraparound at every requested lag.
+        double[] buf = ws.forward(x, Math.addExact(x.length, lagLen), mean);
+        buf[0] *= buf[0];
+        for (int i = 1; i < buf.length - 1; i += 2) {
+            buf[i] = buf[i] * buf[i] + buf[i + 1] * buf[i + 1];
+            buf[i + 1] = 0.0;
         }
-        boolean noMask = (notMaskInt == null || missing == MissingPolicy.DROP);
-        if (noMask) {
-            if (adjusted) {
-                for (int i = 0; i <= lagLen; i++) acov[i] /= (n - i);
-            } else {
-                VectorOps.scal(1.0 / n, acov, 0, lagLen + 1);
-            }
-        } else {
-            if (adjusted) {
-                divideByConservativeDenominator(acov, lagLen, notMaskInt, n);
-            } else {
-                VectorOps.scal(1.0 / VectorOps.sum(notMaskInt), acov, 0, lagLen + 1);
-            }
-        }
-        return acov;
-    }
-
-    private static void divideByConservativeDenominator(double[] acov, int lagLen,
-                                                        double[] notMaskInt, int n) {
-        double div0 = VectorOps.sum(notMaskInt);
-        if (div0 != 0.0) acov[0] /= div0;
-        for (int i = 1; i <= lagLen; i++) {
-            double div = VectorOps.dot(notMaskInt, i, notMaskInt, 0, n - i);
-            if (div != 0.0) acov[i] /= div;
-        }
-    }
-
-    /**
-     * FFT-based autocovariance: computes {@code IFFT(|RFFT(x)|²)} on a zero-padded
-     * array of length {@code 2n+1}, then returns the first {@code lagLen+1} values.
-     *
-     * <p>Memory: allocates {@code 2n+1} + {@code 2(n+1)} doubles for FFT scratch,
-     * plus the {@code lagLen+1} output. When {@code lagLen << n} (typical ACF call
-     * with a bounded lag budget) this saves an {@code n}-double intermediate copy
-     * compared with returning the full {@code n}-length buffer.</p>
-     */
-    private static double[] fftAcov(double[] x, int n, int lagLen) {
-        int padLen = 2 * n + 1;
-        int specLen = padLen / 2 + 1; // = n + 1
-
-        // Zero-pad x into buffer (r2c uses this as scratch)
-        double[] buf = Arrays.copyOf(x, padLen);
-        double[] spec = new double[2 * specLen];
-        Transform.r2c(buf, spec, true, 1.0);
-
-        // Power spectrum in-place: |X[k]|² = re² + im²
-        for (int i = 0; i < specLen; i++) {
-            double re = spec[2 * i], im = spec[2 * i + 1];
-            spec[2 * i]     = re * re + im * im;
-            spec[2 * i + 1] = 0.0;
-        }
-
-        // Inverse real FFT — reuse buf as output (same length padLen)
-        Transform.c2r(spec, buf, false, 1.0 / padLen);
-
-        // Return only the requested lags in a single copy.
-        return Arrays.copyOf(buf, lagLen + 1);
+        if ((buf.length & 1) == 0) buf[buf.length - 1] *= buf[buf.length - 1];
+        ws.inverse();
+        return buf;
     }
 
     // ── Array utilities ───────────────────────────────────────────────

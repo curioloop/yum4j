@@ -1,11 +1,10 @@
 package com.curioloop.yum4j.stats.tool;
 
 import com.curioloop.yum4j.fft.Transform;
+import com.curioloop.yum4j.fft.FftWorkspace;
 import com.curioloop.yum4j.math.VectorOps;
 
 import java.util.Arrays;
-
-// Note: uses real FFT (r2c/c2r) for real-valued inputs to halve memory and compute vs complex FFT.
 
 /**
  * Cross-correlation and convolution utilities.
@@ -31,7 +30,7 @@ public final class Correlate {
         VALID,
         /** Output length {@code m + n - 1}. */
         FULL,
-        /** Output length {@code max(m,n)}. */
+        /** Output length of the first input. */
         SAME
     }
 
@@ -48,13 +47,31 @@ public final class Correlate {
      * @return cross-correlation array
      */
     public static double[] correlate(double[] a, double[] b, Mode mode, boolean fft) {
+        return correlate(a, b, mode, fft, null);
+    }
+
+    /** Select direct or FFT correlation based on the number of overlapping pairs. */
+    public static double[] correlate(double[] a, double[] b, Mode mode) {
+        long pairs = switch (mode) {
+            case VALID -> Math.min(a.length, b.length) * (Math.abs(a.length - b.length) + 1L);
+            case SAME -> (long) a.length * Math.min(a.length, b.length);
+            case FULL -> (long) a.length * b.length;
+        };
+        return correlate(a, b, mode, preferFft(pairs, (long) a.length + b.length - 1));
+    }
+
+    static boolean preferFft(long pairs, long length) {
+        // Allow for transform setup and scratch allocation near the crossover.
+        return pairs > 4L * length * (64 - Long.numberOfLeadingZeros(length));
+    }
+
+    /** As above, reusing caller-owned FFT scratch. The result is always independent. */
+    public static double[] correlate(double[] a, double[] b, Mode mode, boolean fft, Workspace workspace) {
         if (a.length == 0 || b.length == 0) {
             throw new IllegalArgumentException("input arrays must not be empty");
         }
         if (fft) {
-            // correlate(a, b) = convolve(a, reverse(b)); fuse the reverse into
-            // the zero-padded kernel buffer so we don't allocate bRev separately.
-            return fftConvolveReversed(a, b, mode);
+            return fftConvolveReversed(a, b, mode, workspace == null ? new Workspace() : workspace);
         } else {
             return directCorrelate(a, b, mode);
         }
@@ -102,64 +119,57 @@ public final class Correlate {
 
     // ── FFT-based O((m+n) log(m+n)) implementation ────────────────────
 
-    /**
-     * FFT-based {@code correlate(a, b)} that fuses the kernel reversal into the
-     * zero-padded work buffer. Saves one O(|b|) allocation + one O(|b|) reverse
-     * vs {@code fftConvolve(a, reverse(b))}.
-     */
-    private static double[] fftConvolveReversed(double[] a, double[] b, Mode mode) {
-        int lenA = a.length, lenB = b.length;
-        boolean swap = (mode == Mode.VALID && lenA < lenB);
-        if (swap) {
-            // correlate(a,b) with swap: we correlate b with a instead. The kernel
-            // (originally a) is what gets reversed, so rebind before reversal.
-            double[] tmp = a; a = b; b = tmp;
-            int t = lenA; lenA = lenB; lenB = t;
-        }
-        double[] conv = convolveWithReversedKernel(a, b);
-        double[] out;
-        switch (mode) {
-            case FULL  -> out = conv;
-            case VALID -> out = Arrays.copyOfRange(conv, lenB - 1, lenA);
-            case SAME  -> {
-                int start = (lenB - 1) / 2;
-                out = Arrays.copyOfRange(conv, start, start + lenA);
+    /** Reusable scratch for correlation and autocovariance. Not thread-safe. */
+    public static final class Workspace {
+        private Transform.PreparedReal plan;
+        private FftWorkspace scratch;
+        private double[] data, kernel;
+
+        double[] forward(double[] input, int minimum, double mean) {
+            int n = Transform.nextFastRealLength(minimum);
+            if (plan == null || plan.length() != n) {
+                plan = Transform.prepareReal(n);
+                scratch = plan.createWorkspace();
+                data = new double[n];
+                kernel = null;
             }
-            default -> throw new IllegalArgumentException("unsupported mode: " + mode);
+            if (mean == 0.0) System.arraycopy(input, 0, data, 0, input.length);
+            else for (int i = 0; i < input.length; i++) data[i] = input[i] - mean;
+            Arrays.fill(data, input.length, n, 0.0);
+            plan.r2rFftpack(data, true, true, 1.0, scratch);
+            return data;
         }
-        return out;
+
+        void inverse() {
+            plan.r2rFftpack(data, false, false, 1.0 / data.length, scratch);
+        }
     }
 
-    /**
-     * Linear convolution via real FFT, reversing {@code kernel} on the fly while
-     * zero-padding. Equivalent to {@code convolve(signal, reverse(kernel))} but
-     * avoids the separate {@code reverse} buffer and pass.
-     */
-    static double[] convolveWithReversedKernel(double[] signal, double[] kernel) {
-        int n = signal.length + kernel.length - 1;
-        int specLen = n / 2 + 1;
+    private static double[] fftConvolveReversed(double[] a, double[] b, Mode mode, Workspace ws) {
+        int full = Math.addExact(a.length, b.length - 1);
+        double[] x = ws.forward(a, full, 0.0);
+        int n = x.length;
+        if (ws.kernel == null) ws.kernel = new double[n];
+        double[] y = ws.kernel;
+        for (int i = 0; i < b.length; i++) y[i] = b[b.length - 1 - i];
+        Arrays.fill(y, b.length, n, 0.0);
+        ws.plan.r2rFftpack(y, true, true, 1.0, ws.scratch);
 
-        double[] sigPad = Arrays.copyOf(signal, n);
-        double[] spec1  = new double[2 * specLen];
-        Transform.r2c(sigPad, spec1, true, 1.0);
-
-        // Zero-pad + reverse the kernel into kerPad in one pass.
-        double[] kerPad = new double[n];
-        int lenK = kernel.length;
-        for (int i = 0; i < lenK; i++) kerPad[i] = kernel[lenK - 1 - i];
-        double[] spec2 = new double[2 * specLen];
-        Transform.r2c(kerPad, spec2, true, 1.0);
-
-        // Multiply spectra: spec1 *= spec2
-        for (int i = 0; i < specLen; i++) {
-            double re1 = spec1[2*i], im1 = spec1[2*i+1];
-            double re2 = spec2[2*i], im2 = spec2[2*i+1];
-            spec1[2*i]   = re1 * re2 - im1 * im2;
-            spec1[2*i+1] = re1 * im2 + im1 * re2;
+        // FFTPACK stores real DC, interleaved complex bins, then real Nyquist for even n.
+        x[0] *= y[0];
+        for (int i = 1; i < n - 1; i += 2) {
+            double re = x[i], im = x[i + 1];
+            x[i] = re * y[i] - im * y[i + 1];
+            x[i + 1] = re * y[i + 1] + im * y[i];
         }
-
-        Transform.c2r(spec1, sigPad, false, 1.0 / n);
-        return sigPad;
+        if ((n & 1) == 0) x[n - 1] *= y[n - 1];
+        ws.inverse();
+        int start = (b.length - 1) / 2;
+        return switch (mode) {
+            case FULL -> Arrays.copyOf(x, full);
+            case VALID -> Arrays.copyOfRange(x, Math.min(a.length, b.length) - 1, Math.max(a.length, b.length));
+            case SAME -> Arrays.copyOfRange(x, start, start + a.length);
+        };
     }
 
     private static void reverse(double[] a) {

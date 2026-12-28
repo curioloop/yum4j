@@ -4,7 +4,6 @@
 package com.curioloop.yum4j.quad;
 
 import com.curioloop.yum4j.quad.ode.IVPIntegral;
-import com.curioloop.yum4j.quad.ode.IVPPool;
 import com.curioloop.yum4j.quad.ode.ODEEvent;
 
 /**
@@ -35,7 +34,7 @@ public value record Trajectory(
     /* Time-series output (always non-null). */
     TimeSeries timeSeries,
     /*
-     * Dense-output interpolant, or {@code null} when not requested.
+     * Dense-output interpolant, or {@code null} when not requested or no step was accepted.
      * Request via {@link IVPIntegral#denseOutput(boolean) denseOutput(true)}.
      */
     DenseOutput denseOutput,
@@ -157,63 +156,25 @@ public value record Trajectory(
     /**
      * Piecewise polynomial dense-output interpolant built from per-step coefficient snapshots.
      *
-     * <p>Allows evaluating the solution at any time within {@code [t₀, tf]} (or {@code [tf, t₀]}
-     * for backward integration), not just at the discrete output points in {@link TimeSeries}.</p>
+     * <p>Queries binary-search the step endpoints in integration order, then evaluate
+     * the method-specific polynomial directly from the saved block. Queries need not
+     * coincide with the discrete output points in {@link TimeSeries}.</p>
      *
-     * <p>Internally, binary-searches for the step containing the query time, then delegates
-     * to the pool's method-specific interpolation logic.</p>
+     * <p>Snapshots are independent of the integration workspace. The valid interval
+     * ends at the actual stopping time, including a terminal event.</p>
      *
      * <p>Only available when {@link IVPIntegral#denseOutput(boolean) denseOutput(true)} was set.</p>
      */
-    public static final class DenseOutput {
-
-        /** Flat step-boundary array: {@code [tOld₀, tCur₀, tOld₁, tCur₁, ...]}. */
-        private final double[]   tBounds;
-        /** Per-step coefficient snapshots; format is method-specific. */
-        private final double[][] coeffs;
-        private final double  tMin, tMax;
-        private final boolean forward;
-        private final int     n;
-        private final IVPPool pool;
-
-        public DenseOutput(double[] tBounds, double[][] coeffs,
-                    double t0, double tf, int n, IVPPool pool) {
-            this.tBounds = tBounds;
-            this.coeffs  = coeffs;
-            this.tMin    = Math.min(t0, tf);
-            this.tMax    = Math.max(t0, tf);
-            this.forward = tf > t0;
-            this.n       = n;
-            this.pool    = pool;
-        }
-
+    public abstract static class DenseOutput {
         /**
          * Evaluates the interpolated solution at time {@code t}, writing the result into {@code out}.
          * Zero allocation.
          *
-         * @param t   query time, must be within {@code [t₀, tf]}
+         * @param t   query time between the initial and actual stopping times, inclusive
          * @param out output array of length ≥ n, written in-place
          * @throws IllegalArgumentException if {@code t} is out of range or {@code out} is too short
          */
-        public void interpolate(double t, double[] out) {
-            if (t < tMin || t > tMax)
-                throw new IllegalArgumentException("t=" + t + " is out of range [" + tMin + ", " + tMax + "]");
-            if (out == null || out.length < n)
-                throw new IllegalArgumentException("out array must have length >= " + n);
-
-            // Binary search over monotone step intervals
-            int lo = 0, hi = coeffs.length - 1, idx = hi;
-            while (lo <= hi) {
-                int mid = (lo + hi) >>> 1;
-                double a = tBounds[mid * 2], b = tBounds[mid * 2 + 1];
-                double tLo = forward ? a : b, tHi = forward ? b : a;
-                if      (t < tLo) hi = mid - 1;
-                else if (t > tHi) lo = mid + 1;
-                else { idx = mid; break; }
-            }
-
-            pool.interpolate(t, coeffs[idx], tBounds[idx * 2], tBounds[idx * 2 + 1], out);
-        }
+        public abstract void interpolate(double t, double[] out);
     }
 
 }

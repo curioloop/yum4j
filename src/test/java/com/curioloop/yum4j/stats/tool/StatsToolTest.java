@@ -29,6 +29,37 @@ import static org.junit.jupiter.api.Assertions.*;
  * </ul>
  */
 class StatsToolTest {
+    @Test
+    void packedCorrelationPreservesOrderAndResultsAcrossWorkspaceReuse() {
+        var ws = new Correlate.Workspace();
+        var random = new java.util.Random(41);
+        for (int n : new int[]{1, 4, 5, 17, 1024}) {
+            double[] a = random.doubles(n, -1, 1).toArray();
+            for (int m : new int[]{1, 4, 8, n + 1}) {
+                double[] b = random.doubles(m, -1, 1).toArray();
+                for (var mode : Correlate.Mode.values()) {
+                    double[] expected = Correlate.correlate(a, b, mode, false);
+                    double[] actual = Correlate.correlate(a, b, mode, true, ws);
+                    Correlate.correlate(b, a, mode, true, ws);
+                    assertArrayEquals(expected, actual, 1e-11, "workspace " + mode);
+                    assertArrayEquals(expected, Correlate.correlate(a, b, mode), 1e-11, "auto " + mode);
+                }
+            }
+        }
+    }
+
+    @Test
+    void boundedAndFullAutocovarianceMatchDirectIncludingEmptyPairs() {
+        var ws = new Correlate.Workspace();
+        double[] x = new java.util.Random(42).doubles(4097, -1, 1).toArray();
+        for (int i = 1; i < x.length; i += 2) x[i] = Double.NaN;
+        var policy = MissingPolicy.CONSERVATIVE;
+        for (int lag : new int[]{0, 3, 403, x.length - 1}) {
+            double[] expected = AutoCovariance.compute(x, true, true, false, policy, lag);
+            assertArrayEquals(expected, AutoCovariance.compute(x, true, true, true, policy, lag, ws), 1e-11, "FFT");
+            assertArrayEquals(expected, AutoCovariance.compute(x, true, true, policy, lag), 1e-11, "auto");
+        }
+    }
 
     // ── Precision constants ───────────────────────────────────────────────────
     /** 8 decimal places — matches statsmodels DECIMAL_8 for ACF/PACF. */

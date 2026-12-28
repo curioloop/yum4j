@@ -24,7 +24,7 @@ import java.util.Objects;
  *
  * <h2>Usage</h2>
  * <pre>{@code
- * Trajectory sol = new ODEIntegral(IVPMethod.RK45)
+ * Trajectory sol = new IVPIntegral(IVPMethod.RK45)
  *     .equation((t, y, dydt) -> { dydt[0] = -y[0]; })
  *     .bounds(0.0, 5.0)
  *     .initialState(1.0)
@@ -69,6 +69,8 @@ public class IVPIntegral implements Integral<Trajectory, IVPPool> {
     private double     maxStep  = Double.MAX_VALUE;
     private double     firstStep = Double.NaN;
     private double[]   evalAt;
+    private boolean finalOnly;
+    private StepHandler stepHandler;
     private boolean    denseOutput = false;
     private ODEEvent[] eventDetectors;
 
@@ -137,14 +139,46 @@ public class IVPIntegral implements Integral<Trajectory, IVPPool> {
      * Sets specific time points at which the solution is evaluated.
      * Must be monotonically increasing (forward) or decreasing (backward),
      * and lie within {@code [t₀, tf]}.
-     * When set, the output {@link Trajectory.TimeSeries} contains exactly these points.
+     * The output {@link Trajectory.TimeSeries} contains only the requested points
+     * reached before or at termination. A terminal root is not appended to the grid.
      */
     public IVPIntegral evalAt(double[] ts) { this.evalAt = ts == null ? null : ts.clone(); return this; }
 
     /**
+     * Retains a single time and state: the requested endpoint, a terminal root,
+     * or the last accepted state on failure (the initial state if no step succeeded).
+     * Incompatible with {@link #evalAt(double[])}. Dense output and event records
+     * are independent and still retain their own history when requested.
+     */
+    public IVPIntegral finalOnly() {
+        finalOnly = true;
+        return this;
+    }
+
+    /** Receives accepted step endpoints synchronously, in integration order. */
+    @FunctionalInterface
+    public interface StepHandler {
+        /**
+         * @param t endpoint time, clipped to the root for a terminal event
+         * @param state borrowed read-only vector; copy it to retain it after this call
+         */
+        void accept(double t, double[] state);
+    }
+
+    /**
+     * Streams accepted endpoints, excluding the initial state and rejected trials.
+     * Without a grid, the returned time series contains only the last reached state.
+     * With {@link #evalAt(double[])}, the grid controls the result, not callback timing.
+     */
+    public IVPIntegral onStep(StepHandler handler) {
+        stepHandler = Objects.requireNonNull(handler);
+        return this;
+    }
+
+    /**
      * Enables or disables dense output.
-     * When {@code true}, {@link Trajectory#denseOutput()} is populated with a piecewise
-     * polynomial interpolant that can be evaluated at any time in {@code [t₀, tf]}.
+     * When enabled and at least one step succeeds, {@link Trajectory#denseOutput()}
+     * provides a piecewise polynomial from the initial time to the actual stopping time.
      */
     public IVPIntegral denseOutput(boolean b) { this.denseOutput = b; return this; }
 
@@ -194,6 +228,8 @@ public class IVPIntegral implements Integral<Trajectory, IVPPool> {
         if (equation == null && rhs == null) throw new IllegalStateException("equation is required");
         if (Double.isNaN(t0) || Double.isNaN(tf)) throw new IllegalStateException("bounds(t0, tf) is required");
         if (y0 == null) throw new IllegalStateException("initialState is required");
+        if (y0.length == 0) throw new IllegalArgumentException("initialState must not be empty");
+        if (finalOnly && evalAt != null) throw new IllegalArgumentException("finalOnly and evalAt are mutually exclusive");
         if (t0 == tf) throw new IllegalArgumentException("t0 must not equal tf");
         if (rtol <= 0 || atol[0] <= 0) throw new IllegalArgumentException("rtol and atol must be positive");
         if (atol.length != 1 && atol.length != y0.length)
@@ -209,87 +245,48 @@ public class IVPIntegral implements Integral<Trajectory, IVPPool> {
                 ? new EventHandler(eventDetectors, t0, y0) : null;
 
         int n = y0.length;
-        TimeSeriesBuffer out = new TimeSeriesBuffer(n);
-
-        // Dense output buffer (only used when denseOutput=true)
-        DenseOutputBuffer denseOutBuf = denseOutput ? new DenseOutputBuffer(n) : null;
-
-        // t_eval handling
         boolean forward = tf > t0;
-        double[] tEvalSorted = evalAt;
-        int tEvalIdx = 0;
+        StepBuffer steps = evalAt == null && !finalOnly && stepHandler == null ? new StepBuffer(n, false) : null;
+        GridOutput grid = evalAt == null ? null : new GridOutput(n, evalAt);
+        StepBuffer.History history = null;
+        if (steps != null) steps.add(t0, y0);
+        if (grid != null && evalAt.length > 0 && evalAt[0] == t0) grid.add(y0);
 
-        // Initial point (only when not using t_eval)
-        if (evalAt == null) out.add(t0, y0);
-
-        double[] yTmp = (solver.ws.yTmp != null && solver.ws.yTmp.length >= n)
-                ? solver.ws.yTmp : new double[n];
-        int status = -2;  // not finished
-
-        while (status == -2) {
+        int status = 0;
+        double end = t0;
+        double[] state = solver.y;
+        while (forward ? end < tf : end > tf) {
             if (!solver.step()) { status = -1; break; }
-
-            double tOld = solver.tOld;
-            double tCur = solver.t;
-            double[] yCur = solver.y;
-            boolean finished = forward ? tCur >= tf : tCur <= tf;
-
-            // Collect output points
-            if (evalAt != null) {
-                if (forward) {
-                    while (tEvalIdx < tEvalSorted.length && tEvalSorted[tEvalIdx] <= tCur) {
-                        double te = tEvalSorted[tEvalIdx++];
-                        if (te >= tOld) { solver.interpolate(te, yTmp); out.add(te, yTmp); }
-                    }
-                } else {
-                    while (tEvalIdx < tEvalSorted.length && tEvalSorted[tEvalIdx] >= tCur) {
-                        double te = tEvalSorted[tEvalIdx++];
-                        if (te <= tOld) { solver.interpolate(te, yTmp); out.add(te, yTmp); }
+            // Locate terminal roots before emitting samples from a step that may overshoot.
+            Trajectory.EventPoint terminal = eventHandler == null ? null
+                    : eventHandler.process(solver, solver.tOld, solver.t, solver.y);
+            end = terminal == null ? solver.t : terminal.t();
+            state = terminal == null ? solver.y : terminal.y();
+            if (steps != null) steps.add(end, state);
+            if (grid != null) {
+                while (grid.size < evalAt.length) {
+                    double te = evalAt[grid.size];
+                    if (forward ? te > end : te < end) break;
+                    // An endpoint sample needs no interpolant or extra DOP853 stages.
+                    if (te == end) grid.add(state);
+                    else {
+                        solver.interpolate(te, solver.ws.yTmp);
+                        grid.add(solver.ws.yTmp);
                     }
                 }
-            } else {
-                out.add(tCur, yCur);
             }
-
-            // Dense output snapshot
-            if (denseOutBuf != null) {
-                double[] q = solver.ws.interpCoeffs;
-                if (q != null) {
-                    if (solver instanceof RungeKuttaCore) {
-                        // RK snapshot = [yOld[0..n-1], interpCoeffs...]
-                        double[] snapshot = new double[n + q.length];
-                        solver.interpolate(tOld, snapshot);
-                        System.arraycopy(q, 0, snapshot, n, q.length);
-                        q = snapshot;
-                    } else {
-                        // BDF / Radau: interpCoeffs is self-contained
-                        q = q.clone();
-                    }
-                    denseOutBuf.add(tOld, tCur, q);
-                }
+            if (denseOutput) {
+                if (history == null) history = new StepBuffer.History(method, solver);
+                history.add(solver, end);
             }
-
-            // Event detection
-            if (eventHandler != null) {
-                Trajectory.EventPoint evResult = eventHandler.process(solver, tOld, tCur, yCur);
-                if (evResult != null) {
-                    if (evalAt == null && out.size > 0) out.replaceLast(evResult.t(), evResult.y());
-                    status = 1;
-                    break;
-                }
-            }
-
-            if (finished) status = 0;
+            if (stepHandler != null) stepHandler.accept(end, state);
+            if (terminal != null) { status = 1; break; }
         }
 
-        // Build result
-        Trajectory.TimeSeries ts = out.build();
-
-        Trajectory.DenseOutput des = (denseOutBuf != null && denseOutBuf.size > 0)
-                ? denseOutBuf.build(t0, tf, solver.ws) : null;
-
+        Trajectory.TimeSeries ts = steps != null ? steps.build() : grid != null ? grid.build()
+                : new Trajectory.TimeSeries(new double[]{end}, state.clone(), n);
         Trajectory.EventPoint[][] events = (eventHandler != null) ? eventHandler.getRecords() : null;
-        return new Trajectory(Trajectory.Status.of(status), solver.nfev, solver.njev, solver.nlu, ts, des, events);
+        return new Trajectory(Trajectory.Status.of(status), solver.nfev, solver.njev, solver.nlu, ts, history, events);
     }
 
     // -----------------------------------------------------------------------
@@ -300,7 +297,7 @@ public class IVPIntegral implements Integral<Trajectory, IVPPool> {
         if (evalAt == null) return;
         double lo = Math.min(t0, tf), hi = Math.max(t0, tf);
         for (double te : evalAt) {
-            if (te < lo || te > hi) throw new IllegalArgumentException(
+            if (!(te >= lo && te <= hi)) throw new IllegalArgumentException(
                     "evalAt values must be within [t0, tf]");
         }
         boolean forward = tf > t0;
@@ -334,96 +331,33 @@ public class IVPIntegral implements Integral<Trajectory, IVPPool> {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // DenseOutputBuffer — accumulates per-step snapshots
-    // -----------------------------------------------------------------------
-
     /**
-     * Resizable buffer that accumulates dense-output snapshots during integration,
-     * then builds an {@link Trajectory.DenseOutput} at the end.
-     *
-     * <p>Step boundaries are stored flat: {@code tBuf[2i] = tOld_i}, {@code tBuf[2i+1] = tCur_i}.</p>
+     * Writes directly into equation-major storage with stride {@code grid.length}.
+     * Only early termination requires compacting the rows to the shorter result stride.
      */
-    private static final class DenseOutputBuffer {
-        private final int      n;
-        private double[]       tBuf;    // flat: [tOld₀, tCur₀, tOld₁, tCur₁, ...]
-        private double[][]     coeffs;  // coeffs[i] = snapshot for step i
-        int size;
-
-        DenseOutputBuffer(int n) {
-            this.n      = n;
-            tBuf        = new double[64 * 2];
-            coeffs      = new double[64][];
-        }
-
-        void add(double tOld, double tCur, double[] snapshot) {
-            if (size == coeffs.length) {
-                tBuf   = java.util.Arrays.copyOf(tBuf,   size * 4);
-                coeffs = java.util.Arrays.copyOf(coeffs, size * 2);
-            }
-            tBuf[size * 2]     = tOld;
-            tBuf[size * 2 + 1] = tCur;
-            coeffs[size]       = snapshot;
-            size++;
-        }
-
-        Trajectory.DenseOutput build(double t0, double tf, IVPPool pool) {
-            return new Trajectory.DenseOutput(
-                    java.util.Arrays.copyOf(tBuf,   size * 2),
-                    java.util.Arrays.copyOf(coeffs, size),
-                    t0, tf, n, pool);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // TimeSeriesBuffer — accumulates output time points and states
-    // -----------------------------------------------------------------------
-
-    /**
-     * Resizable buffer for output time points and state vectors, avoiding boxing overhead.
-     *
-     * <p>State is stored row-major internally ({@code yBuf[j*n .. j*n+n-1] = state at step j})
-     * and transposed to column-major on {@link #build()}.</p>
-     */
-    private static final class TimeSeriesBuffer {
+    private static final class GridOutput {
         private final int n;
-        double[] tBuf;
-        double[] yBuf;  // row-major: yBuf[j*n .. j*n+n-1] = state at step j
+        private final double[] grid, values;
         int size;
 
-        TimeSeriesBuffer(int n) {
+        GridOutput(int n, double[] grid) {
             this.n = n;
-            tBuf   = new double[64];
-            yBuf   = new double[64 * n];
+            this.grid = grid;
+            values = new double[Math.multiplyExact(grid.length, n)];
         }
 
-        void add(double t, double[] y) {
-            if (size == tBuf.length) {
-                tBuf = java.util.Arrays.copyOf(tBuf, size * 2);
-                yBuf = java.util.Arrays.copyOf(yBuf, size * 2 * n);
-            }
-            tBuf[size] = t;
-            System.arraycopy(y, 0, yBuf, size * n, n);
+        void add(double[] y) {
+            for (int i = 0; i < n; i++) values[i * grid.length + size] = y[i];
             size++;
         }
 
-        void replaceLast(double t, double[] y) {
-            tBuf[size - 1] = t;
-            System.arraycopy(y, 0, yBuf, (size - 1) * n, n);
-        }
-
-        /**
-         * Builds the final {@link Trajectory.TimeSeries}, transposing from row-major to column-major.
-         * Column-major layout: {@code yArr[i*m + j] = equation i at time j}.
-         */
         Trajectory.TimeSeries build() {
-            int m = size;
-            double[] tArr = java.util.Arrays.copyOf(tBuf, m);
-            double[] yArr = new double[n * m];
-            for (int j = 0; j < m; j++)
-                for (int i = 0; i < n; i++)
-                    yArr[i * m + j] = yBuf[j * n + i];
-            return new Trajectory.TimeSeries(tArr, yArr, n);
+            double[] times = java.util.Arrays.copyOf(grid, size);
+            if (size == grid.length) return new Trajectory.TimeSeries(times, values, n);
+            double[] compact = new double[n * size];
+            for (int i = 0; i < n; i++)
+                System.arraycopy(values, i * grid.length, compact, i * size, size);
+            return new Trajectory.TimeSeries(times, compact, n);
         }
     }
 

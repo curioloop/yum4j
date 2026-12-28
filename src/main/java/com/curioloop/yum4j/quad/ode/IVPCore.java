@@ -73,12 +73,14 @@ public abstract class IVPCore<W extends IVPPool> {
         this.tOld      = Double.NaN;
         this.tBound    = tBound;
         this.direction = tBound > t0 ? 1.0 : -1.0;
-        this.y         = y0.clone();
-        this.f         = new double[n];
+        this.ws        = Objects.requireNonNull(ws);
+        ws.ensureBase(n);
+        this.y         = ws.state;
+        this.f         = ws.derivative;
+        System.arraycopy(y0, 0, y, 0, n);
         this.nfev      = 0;
         this.njev      = 0;
         this.nlu       = 0;
-        this.ws        = Objects.requireNonNull(ws);
     }
 
     /**
@@ -93,12 +95,22 @@ public abstract class IVPCore<W extends IVPPool> {
      * Interpolates the solution at time {@code t} using the dense-output coefficients
      * computed during the last accepted step.
      *
-     * <p>Zero allocation — writes directly into {@code out}.</p>
+     * <p>Writes directly into {@code out}, preparing reusable coefficients on first use.</p>
      *
      * @param t   query time, must lie within the last accepted step interval
      * @param out output array of length n, written in-place
      */
     protected abstract void interpolate(double t, double[] out);
+
+    /** Logical coefficient count for the accepted step, including any method-specific prefix. */
+    protected abstract int snapshotSize();
+
+    /**
+     * Writes {@link #snapshotSize()} doubles starting at {@code dst[offset]}.
+     * Called before the next step can overwrite the live stages or differences.
+     * The history stores step boundaries separately from this payload.
+     */
+    protected abstract void writeSnapshot(double[] dst, int offset);
 
     // -----------------------------------------------------------------------
     // Initial step-size selection (scipy select_initial_step)

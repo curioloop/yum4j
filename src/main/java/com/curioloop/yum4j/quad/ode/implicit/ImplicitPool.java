@@ -56,23 +56,8 @@ public abstract class ImplicitPool extends IVPPool {
     public ImplicitPool ensure(int n) {
         ensureBase(n);
         if (jacBuf    == null || jacBuf.length    < n * n) jacBuf    = new double[n * n];
-        if (newtonBuf == null || newtonBuf.length < n)     newtonBuf = new double[n];
+        if (newtonBuf == null || newtonBuf.length != n)    newtonBuf = new double[n];
         if (scaleBuf  == null || scaleBuf.length  < n)     scaleBuf  = new double[n];
-        if (jacFactor == null || jacFactor.length < n)     jacFactor = ImplicitCore.numJacInitFactor(n);
         return this;
     }
-
-    /**
-     * In-place interpolation using the pool's live {@link #interpCoeffs} state.
-     * Used during integration for event detection and t_eval evaluation.
-     *
-     * @param t   query time
-     * @param out output array of length n, written in-place
-     */
-    public void interpolate(double t, double[] out) {
-        throw new UnsupportedOperationException("interpolate not implemented");
-    }
-
-    @Override
-    public abstract void interpolate(double t, double[] snapshot, double tOld, double tCur, double[] out);
 }

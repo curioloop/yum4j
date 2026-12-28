@@ -3,24 +3,26 @@
  */
 package com.curioloop.yum4j.quad.ode;
 
-import com.curioloop.yum4j.quad.Trajectory;
 import com.curioloop.yum4j.quad.ode.implicit.ImplicitPool;
 import com.curioloop.yum4j.quad.ode.rk.RungeKuttaPool;
 
 /**
  * Base workspace class shared by all ODE solvers.
  *
- * <p>Holds the minimum set of reusable buffers needed by every solver:
- * a temporary state vector, a temporary derivative vector, and the
- * dense-output interpolation state written after each accepted step.</p>
+ * <p>Holds the accepted state and derivative separately from trial vectors.
+ * The solver may overwrite trial vectors during error estimation, numerical
+ * differentiation or interpolation without changing the accepted endpoint.</p>
  *
  * <p>Subclasses ({@link RungeKuttaPool},
  * {@link ImplicitPool}) add method-specific buffers.</p>
  *
  * <p>Workspaces can be pre-allocated and passed to {@link IVPIntegral#integrate(IVPPool)}
- * to avoid repeated allocation when solving many problems of the same size.</p>
+ * to avoid repeated allocation when solving many problems of the same size.
+ * Returned trajectories own their data. Reuse the pool only after integration
+ * returns, never concurrently or from a nested solve in a callback.</p>
  */
 public abstract class IVPPool {
+    double[] state, derivative;
 
     /** System dimension (set by {@link #ensureBase}). */
     public int n;
@@ -32,19 +34,18 @@ public abstract class IVPPool {
     public double[] fTmp;
 
     // -----------------------------------------------------------------------
-    // Dense-output interpolation state (overwritten after each accepted step)
+    // Live interpolation state
     // -----------------------------------------------------------------------
 
-    /** Step start time, written by the solver after each accepted step. */
+    /** Start of the previous Radau predictor interval. */
     public double tOld;
 
-    /** Step end time, written by the solver after each accepted step. */
+    /** End of the previous Radau predictor interval. */
     public double tCur;
 
     /**
-     * Interpolation coefficient snapshot for the current step.
-     * Format is method-specific; overwritten after each accepted step.
-     * Used by {@link Trajectory.DenseOutput} and event detection.
+     * Reusable Radau predictor or lazily computed Runge-Kutta coefficients.
+     * BDF interpolates directly from its difference table.
      */
     public double[] interpCoeffs;
 
@@ -56,22 +57,12 @@ public abstract class IVPPool {
      */
     protected void ensureBase(int n) {
         this.n = n;
-        if (yTmp == null || yTmp.length < n) yTmp = new double[n];
-        if (fTmp == null || fTmp.length < n) fTmp = new double[n];
+        // These arrays escape to user callbacks, which may iterate over their entire length.
+        if (state == null || state.length != n) {
+            state = new double[n];
+            derivative = new double[n];
+            yTmp = new double[n];
+            fTmp = new double[n];
+        }
     }
-
-    /**
-     * Interpolates the solution at time {@code t} using a previously saved coefficient snapshot,
-     * without modifying the pool's live state.
-     *
-     * <p>Called by {@link Trajectory.DenseOutput#interpolate} to evaluate the dense output
-     * at arbitrary time points after integration is complete.</p>
-     *
-     * @param t        query time, must be within {@code [tOld, tCur]} (or reversed for backward integration)
-     * @param snapshot coefficient snapshot saved by the solver for this step
-     * @param tOld     step start time
-     * @param tCur     step end time
-     * @param out      output array of length n, written in-place
-     */
-    public abstract void interpolate(double t, double[] snapshot, double tOld, double tCur, double[] out);
 }

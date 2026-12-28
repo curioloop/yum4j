@@ -110,19 +110,6 @@ abstract class ImplicitCore<W extends ImplicitPool> extends IVPCore<W> {
     // -----------------------------------------------------------------------
 
     /**
-     * Returns a freshly initialised factor array for {@link #computeNumJac}.
-     * All elements are set to {@code √ε} as recommended by scipy {@code num_jac}.
-     *
-     * @param n system dimension
-     * @return factor array of length n, all elements = {@code √ε}
-     */
-    public static double[] numJacInitFactor(int n) {
-        double[] f = new double[n];
-        java.util.Arrays.fill(f, NJ_SQRT_EPS);
-        return f;
-    }
-
-    /**
      * Computes the Jacobian and writes it to {@code ws.jacBuf}.
      *
      * <p>If an analytic Jacobian is available ({@code ode != null}), calls
@@ -139,6 +126,11 @@ abstract class ImplicitCore<W extends ImplicitPool> extends IVPCore<W> {
         if (ode != null) {
             ode.evaluate(t, y, ws.fTmp, ws.jacBuf);
         } else {
+            // Start each solve at sqrt(eps), but retain adaptive perturbations between Jacobians.
+            if (njev == 0) {
+                if (ws.jacFactor == null || ws.jacFactor.length < n) ws.jacFactor = new double[n];
+                java.util.Arrays.fill(ws.jacFactor, 0, n, NJ_SQRT_EPS);
+            }
             fun.evaluate(t, y, ws.fTmp);
             computeNumJac(fun, t, y, ws.fTmp, n, ws.jacBuf, ws.newtonBuf, ws.jacFactor);
         }

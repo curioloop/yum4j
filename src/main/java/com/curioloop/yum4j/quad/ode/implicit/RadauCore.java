@@ -347,6 +347,16 @@ public class RadauCore extends ImplicitCore<RadauPool> {
         ws.interpolate(t, out);
     }
 
+    @Override
+    protected int snapshotSize() {
+        return 4 * n;
+    }
+
+    @Override
+    protected void writeSnapshot(double[] dst, int offset) {
+        System.arraycopy(ws.interpCoeffs, 0, dst, offset, snapshotSize());
+    }
+
     // -----------------------------------------------------------------------
     // Private helper methods
     // -----------------------------------------------------------------------

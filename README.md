@@ -208,6 +208,8 @@ Optimization result = Minimizer.trf()
 
 ### Linear Regression (OLS / WLS)
 
+For multiple responses, see [SVD solves and projections](#svd-solves-and-projections).
+
 ```java
 // OLS with SVD solver (X is overwritten in-place)
 OLS r = Regressor.ols(y, X, n, k, Regressor.Opts.PINV, Regressor.Opts.INFERENCE);
@@ -442,7 +444,7 @@ double[] y = sol.timeSeries().y();  // column-major: y[i*m + j] = equation i at 
         Trajectory sol2 = Integrator.ode(IVPMethod.Radau)
                 .equation(vanderpol).bounds(0.0, 10.0).initialState(2.0, 0.0).integrate();
 
-        // Dense output: evaluate solution at any t in [t0, tf]
+        // Dense output: evaluate up to the actual stopping time.
         Trajectory dense = Integrator.ode(IVPMethod.RK45)
             .equation((t, y, dydt) -> dydt[0] = -y[0])
             .bounds(0.0, 5.0)
@@ -465,7 +467,7 @@ double[] y = sol.timeSeries().y();  // column-major: y[i*m + j] = equation i at 
 // event.events()[0][0].t()  — precise landing time
 // event.events()[0][0].y()  — state at landing
 
-        // Evaluate at specific time points
+        // A fixed evaluation grid preallocates the final equation-major output.
         double[] ts = {1.0, 2.0, 3.0, 4.0, 5.0};
         Trajectory atPoints = Integrator.ode(IVPMethod.RK45)
                 .equation((t, y, dydt) -> dydt[0] = -y[0])
@@ -481,7 +483,13 @@ double[] y = sol.timeSeries().y();  // column-major: y[i*m + j] = equation i at 
                 .tolerances(1e-3, 1e-9, 1e-4)   // tight on y[0], loose on y[1]
                 .integrate();
 
-        // Workspace reuse across multiple solves
+// Keep only the final point, or consume each accepted endpoint without storing the trajectory.
+Trajectory last = Integrator.ode(IVPMethod.DOP853).equation(fn)
+        .bounds(0, 1).initialState(1).finalOnly().integrate();
+Trajectory streamed = Integrator.ode(IVPMethod.DOP853).equation(fn)
+        .bounds(0, 1).initialState(1).onStep((t, y) -> System.out.println(y[0])).integrate();
+
+// Workspace reuse across multiple solves
 IVPPool ws = IVPIntegral.workspace(IVPMethod.RK45);
 for (double[] y0 : initialConditions) {
     Trajectory r = Integrator.ode(IVPMethod.RK45)
@@ -491,6 +499,18 @@ for (double[] y0 : initialConditions) {
         .integrate(ws);
 }
 ```
+
+By default the time series contains the initial point and all accepted endpoints.
+`onStep` skips the initial point and receives a **borrowed, read-only** state; copy it
+before retaining it. A terminal root replaces the overshooting endpoint. Both `finalOnly()`
+and streaming keep just the last reached point (including on failure), using O(n) output
+space for n equations. `evalAt` can accompany streaming to retain a grid instead, but
+cannot be combined with `finalOnly()`. Only grid points reached before or at termination are returned.
+
+Dense interpolation and event records are independent opt-ins and retain their own history.
+Dense output stores polynomial coefficients in blocks, not the solver's Jacobian or LU
+buffers. Returned results remain valid after workspace reuse. Use a separate workspace
+for each concurrent or nested solve.
 
 ### FFT (Fast Fourier Transform)
 
@@ -534,6 +554,22 @@ FFT.irfft(spectrum, restored, rpool);
 FFT.DctPool dctPool = FFT.dctPool(256, FFT.Type.II);
 FFT.dct(data, dctPool);
 FFT.idct(data, dctPool);
+```
+
+### Correlation and autocovariance
+
+Omit the FFT flag to select direct or FFT computation based on the input and
+requested output sizes. For repeated FFT calls, reuse a workspace per thread.
+Returned arrays are independent of the scratch buffers.
+
+```java
+import com.curioloop.yum4j.stats.tool.*;
+
+double[] corr = Correlate.correlate(a, b, Correlate.Mode.FULL);
+double[] acov = AutoCovariance.compute(a, false, true, MissingPolicy.NONE, 10);
+var scratch = new Correlate.Workspace();
+double[] same = Correlate.correlate(a, b, Correlate.Mode.SAME, true, scratch);
+double[] all = AutoCovariance.compute(a, true, true, true, MissingPolicy.CONSERVATIVE, null, scratch);
 ```
 
 ### BLAS kernel dispatch
@@ -675,18 +711,45 @@ for (double[] mat : matrices) {
 }
 ```
 
+Do not share a workspace between concurrent solves or reuse it while an
+earlier factorization is in use.
+
 For a square non-pivoted QR factorization, `qr.solveMultiple(B, nrhs)`
 overwrites the row-major `n × nrhs` matrix with the solutions. It applies
 Qᵀ to all columns together and reuses the factorization workspace, as does
-`qr.inverse(dst)`. SVD solves with rank ≥ 64 normally use the workspace for
-the projected coefficients, so `svd.solve(b, b, rank)` needs no copy of
-the input when `b` has room for the solution. Do not share a workspace
-between concurrent solves or reuse it while an earlier factorization is in use.
+`qr.inverse(dst)`.
 
 Repeated QR decompositions with the same dimensions and pivoting mode reuse
 the workspace size calculation. Blocked QR stores the compact WY update in
 contiguous rows. LU recursively splits panels for `min(m,n) >= 192`, and
-lower Cholesky solves four panel rows together. Bidiagonal reduction uses
+lower Cholesky solves four panel rows together.
+
+#### SVD solves and projections
+
+Factor an `m × n` matrix `A` once and reuse the decomposition for multiple
+right-hand sides. `B` is an `m × nrhs` row-major matrix. The factorization
+overwrites its input, so this example passes a copy of `A`.
+
+```java
+SVD svd = Decomposer.svd(A.clone(), m, n);
+int rank = svd.rank(); // or svd.rank(rcond) for a custom relative cutoff
+double[] X = svd.solveMultiple(B, null, nrhs, rank); // n × nrhs, minimum-norm solutions
+double[] fitted = B.clone();
+svd.project(fitted, nrhs, rank); // fitted = U_r U_rᵀ B
+svd.residualize(B, nrhs, rank);  // B now contains the residuals
+```
+
+To match the OLS pseudoinverse cutoff, use
+`svd.rank(Math.max(1e-15, Math.max(m, n) * Math.ulp(1.0)))`.
+For projections and residuals alone, `Decomposer.svd(A, m, n, SVD.Opts.WANT_U)`
+skips the right singular vectors. Solving requires both U and Vᵀ.
+
+`solveMultiple` accepts a reusable output array in place of `null`. It and
+both projection methods reuse the SVD workspace for intermediate coefficients.
+Single-vector solves with rank ≥ 64 normally use the same workspace, so
+`svd.solve(b, b, rank)` needs no input copy when `b` has room for the solution.
+
+Bidiagonal reduction uses
 direct reflectors for up to 65,536 entries and otherwise selects blocking
 according to the available workspace. SVD applies adjacent right rotations
 in row batches without changing the rotation order within a row.
@@ -698,7 +761,7 @@ in row batches without changing the rotation order within a row.
 | `LU` | `toL()`, `toU()`, `toP()`, `solve(b,x)`, `inverse(Ainv)`, `determinant()`, `cond()` |
 | `QR` | `toQ()` full `m×m`, `toR()` full `m×n`, `toP()` (pivoted only), `solve(b,x)` for square systems, `leastSquares(b,x)` for tall/square systems, `rank()`, `cond()` |
 | `LQ` | `toL()` full `m×n`, `toQ()` full `n×n`, `solve(b,x)` minimum-norm solve for wide/square systems, `leastSquares(b,x)` alias of `solve(b,x)`, `cond()` |
-| `SVD` | `toU()`, `toVT()`, `singularValues()`, `solve(b,x)`, `rank()`, `cond()` |
+| `SVD` | `toU()`, `toVT()`, `singularValues()`, `solve(b,x)`, `solveMultiple(B,X,nrhs,rank)`, `project(B,nrhs,rank)` and `residualize(B,nrhs,rank)` in place, `rank()`, `cond()` |
 | `Cholesky` | `toL()`, `toD()` (LDLᵀ only), `solve(b,x)`, `inverse(Ainv)`, `determinant()`, `cond()` |
 | `Schur` | `toT()`, `toZ()`, `toS()`, `eigenvalues()`, `lyapunov(Q)`, `lyapunov(Q,sign)`, `discreteLyapunov(A,Q)` |
 | `Eigen` | `toV()`, `toS()`, `eigenvalues()`, `eigenvector(j)`, `cond()` |

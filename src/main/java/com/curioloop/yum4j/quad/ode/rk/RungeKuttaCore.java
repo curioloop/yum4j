@@ -24,6 +24,7 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
 
     // Butcher tableau
     private final ButcherTableau tab;
+    private boolean interpolationReady;
 
     private final double maxStep;
     private final double rtol;
@@ -42,7 +43,7 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
             ButcherTableau tab) {
 
         super(y0.length, t0, y0, tBound, ws);
-        ws.ensure(tab.nStages, n, tab.nStagesExtended, tab.interpOrder);
+        ws.ensure(tab.nStages, n);
 
         this.fun           = fun;
         this.tab           = tab;
@@ -148,7 +149,7 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
 
             // scale = atol + max(|y|, |y_new|) * rtol
             double[] yNew  = ws.yTmp;
-            double[] scale = ws.errBuf;
+            double[] scale = ws.yOld;
             for (int i = 0; i < n; i++) {
                 scale[i] = atol(atol, i) + Math.max(Math.abs(y[i]), Math.abs(yNew[i])) * rtol;
             }
@@ -174,36 +175,13 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
             }
         }
 
-        // Step accepted, update state
-        // Save y_new and f_new first (computeDenseOutput will overwrite ws.yTmp/ws.fTmp)
-        double[] yNew = ws.yTmp;
-        double[] fNew = ws.fTmp;
-
-        // Compute dense output coefficients and update workspace
-        computeDenseOutput(h);
-
-        // Update ws interpolation state
-        ws.tOld = t;
-        ws.tCur = tNew;
+        // Preserve the accepted endpoints before optional DOP853 stages reuse the scratch vectors.
+        interpolationReady = false;
         System.arraycopy(y, 0, ws.yOld, 0, n);
-
-        // Update solver state (using saved y_new/f_new references, but DOP853 has overwritten ws.yTmp)
-        // For DOP853, need to recover y_new from ws.interpCoeffs F[0]: y_new = yOld + F[0]
         this.tOld = t;
         this.t    = tNew;
-        if (tab.D != null) {
-            // DOP853: F[0] = delta_y = y_new - y_old, so y_new = y_old + F[0]
-            double[] F = ws.interpCoeffs;
-            for (int i = 0; i < n; i++) {
-                this.y[i] = y[i] + F[i];  // F[0*n+i] = delta_y[i]
-            }
-            // f_new has also been overwritten, need to recompute
-            fun.evaluate(tNew, this.y, this.f);
-            nfev++;
-        } else {
-            System.arraycopy(yNew, 0, this.y, 0, n);
-            System.arraycopy(fNew, 0, this.f, 0, n);
-        }
+        System.arraycopy(ws.yTmp, 0, this.y, 0, n);
+        System.arraycopy(ws.fTmp, 0, this.f, 0, n);
         this.hAbs = hAbs;
 
         return true;
@@ -300,17 +278,21 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
     // -----------------------------------------------------------------------
 
     /**
-     * Computes dense output coefficients, writing to ws.interpCoeffs.
+     * Prepares {@code ws.interpCoeffs} once per accepted step. Event root finding,
+     * grid samples and a saved snapshot can all request the same interpolant.
      *
-     * <p>Standard methods (RK23/RK45): Q = K^T · P, shape (n, interpOrder+1).</p>
+     * <p>Standard methods (RK23/RK45): Q = K^T · P, shape (n, interpOrder).</p>
      * <p>DOP853: first compute extended stages, then build F matrix (7×n), stored in ws.interpCoeffs.</p>
      */
-    private void computeDenseOutput(double h) {
+    private void prepareInterpolation() {
+        if (interpolationReady) return;
+        ws.ensureInterpolation(tab);
         if (tab.D != null) {
-            computeDenseOutputDop853(h);
+            computeDenseOutputDop853(t - tOld);
         } else {
             computeDenseOutputStandard();
         }
+        interpolationReady = true;
     }
 
     /**
@@ -334,21 +316,14 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
      * Corresponds to scipy DOP853._dense_output_impl
      */
     private void computeDenseOutputDop853(double h) {
-        double   tOld = this.t;   // step start (this.t not yet updated in step())
-        double[] yOld = this.y;   // step start state
-        double[] yNew = ws.yTmp;  // y_new (written by rkStep)
-        double[] fNew = ws.fTmp;  // f_new (written by rkStep)
-        double[] K    = ws.KExtended;
-
-        // K shares the same array as ws.K (merged in ensure), no copy needed
-
-        // Save F[0..2] needed values (y_new/f_new) to interpQ first, to avoid being overwritten by subsequent computation
+        double[] yOld = ws.yOld;
+        double[] K = ws.K;
         // F[0] = delta_y, F[1] = h*f_old - delta_y, F[2] = 2*delta_y - h*(f_new+f_old)
         double[] F = ws.interpCoeffs;
         for (int i = 0; i < n; i++) {
-            double deltaY = yNew[i] - yOld[i];
+            double deltaY = y[i] - yOld[i];
             double fOldI  = K[i];       // K[0*n + i] = f_old
-            double fNewI  = fNew[i];
+            double fNewI  = f[i];
             F[0 * n + i] = deltaY;
             F[1 * n + i] = h * fOldI - deltaY;
             F[2 * n + i] = 2.0 * deltaY - h * (fNewI + fOldI);
@@ -376,57 +351,56 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
     }
 
     // -----------------------------------------------------------------------
-    // interpolate — standard RK delegates to ws.interpolate; DOP853 uses dedicated scheme
+    // Dense interpolation
     // -----------------------------------------------------------------------
 
     @Override
     protected void interpolate(double t, double[] out) {
-        if (tab.D != null) {
-            interpolateDop853(t, out);
-        } else {
-            ws.interpolate(t, out);
-        }
+        prepareInterpolation();
+        double h = this.t - tOld;
+        evaluate(n, tab.interpOrder, h, (t - tOld) / h, ws.yOld, 0, ws.interpCoeffs, 0, out);
+    }
+
+    @Override
+    protected int snapshotSize() {
+        return n * (1 + tab.interpOrder);
+    }
+
+    /** Store [yOld, Q] or [yOld, F], excluding spare capacity from larger previous solves. */
+    @Override
+    protected void writeSnapshot(double[] dst, int offset) {
+        prepareInterpolation();
+        System.arraycopy(ws.yOld, 0, dst, offset, n);
+        System.arraycopy(ws.interpCoeffs, 0, dst, offset + n, n * tab.interpOrder);
     }
 
     /**
-     * DOP853 dense output interpolation, corresponding to scipy Dop853DenseOutput._call_impl:
-     *   x = (t - tOld) / h
-     *   y = F[6] * x
-     *   y = (y + F[5]) * (1-x)
-     *   y = (y + F[4]) * x
-     *   y = (y + F[3]) * (1-x)
-     *   y = (y + F[2]) * x
-     *   y = (y + F[1]) * (1-x)
-     *   y = (y + F[0]) * x
-     *   y += yOld
+     * Evaluates a live or saved interpolant at {@code x = (t - tOld) / h}.
+     * The starting state begins at {@code start[off]} and coefficients at {@code coeff[q]}.
+     * Both may be slices of the same history block.
      *
-     * ws.interpCoeffs stores F, shape (7, n), row-major.
+     * <p>RK23 and RK45 store Q as n rows of {@code order} coefficients.
+     * Horner evaluation gives {@code yOld + h*x*(Q0 + x*(Q1 + ...))}.</p>
+     *
+     * <p>DOP853 stores seven rows of n components. Following SciPy
+     * {@code Dop853DenseOutput}, traverse F[6] through F[0], multiplying by
+     * x after even rows and by (1-x) after odd rows. F already includes the
+     * step scaling, so the result is added directly to yOld.</p>
      */
-    private void interpolateDop853(double t, double[] out) {
-        double h = ws.tCur - ws.tOld;
-        double x = (t - ws.tOld) / h;
-        double[] F    = ws.interpCoeffs;
-        double[] yOld = ws.yOld;
-        int power = tab.interpOrder;  // 7
-
-        // Horner-like scheme: iterate reversed(F), alternating multiply by x and (1-x)
-        // i=0 (F[6]): y = F[6]; y *= x
-        // i=1 (F[5]): y += F[5]; y *= (1-x)
-        // i=2 (F[4]): y += F[4]; y *= x
-        // ...
+    public static void evaluate(int n, int order, double h, double x, double[] start, int off,
+                                double[] coeff, int q, double[] out) {
         for (int i = 0; i < n; i++) {
             double val = 0.0;
-            for (int fi = 0; fi < power; fi++) {
-                // reversed index: power-1-fi
-                int ri = power - 1 - fi;
-                val += F[ri * n + i];
-                if (fi % 2 == 0) {
-                    val *= x;
-                } else {
-                    val *= (1.0 - x);
+            if (order == 7) {
+                // DOP853 uses alternating powers of x and 1-x.
+                for (int j = order - 1; j >= 0; j--) {
+                    val = (val + coeff[q + j * n + i]) * ((j & 1) == 0 ? x : 1 - x);
                 }
+                out[i] = start[off + i] + val;
+            } else {
+                for (int j = order - 1; j >= 0; j--) val = val * x + coeff[q + i * order + j];
+                out[i] = start[off + i] + h * val * x;
             }
-            out[i] = yOld[i] + val;
         }
     }
 }

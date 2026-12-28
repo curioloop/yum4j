@@ -235,6 +235,122 @@ class IvpSolverTest {
     // -----------------------------------------------------------------------
 
     @Test
+    void fixedGridCompactsEachEquationAfterEarlyTermination() {
+        double[] grid = java.util.stream.IntStream.rangeClosed(0, 200).mapToDouble(i -> i / 10.0).toArray();
+        Trajectory sol = new IVPIntegral(IVPMethod.RK45)
+                .equation((t, y, dy) -> { dy[0] = 1; dy[1] = -2; })
+                .bounds(0, 20).initialState(0, 3).evalAt(grid)
+                .detectors(new ODEEvent((t, y) -> t - 0.5, ODEEvent.Trigger.EITHER, 1))
+                .integrate();
+        assertEquals(Trajectory.Status.EVENT, sol.status());
+        var series = sol.timeSeries();
+        int m = series.t().length;
+        assertEquals(6, m);
+        assertEquals(2 * m, series.y().length);
+        for (int i = 0; i < m; i++) {
+            assertEquals(grid[i], series.y()[i], 1e-10);
+            assertEquals(3 - 2 * grid[i], series.y()[m + i], 1e-10);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"RK23","RK45","DOP853","BDF","Radau"})
+    void backwardHistorySurvivesResizeAndReuse(String method) {
+        IVPMethod m = IVPMethod.valueOf(method);
+        IVPPool pool = IVPIntegral.workspace(m);
+        IVPIntegral problem = new IVPIntegral(m)
+                .equation((t, y, dy) -> { dy[0] = -y[0]; dy[1] = -2 * y[1]; })
+                .bounds(1, 0).initialState(1, 2).maxStep(1.0 / 256).tolerances(1e-9, 1e-12);
+        var full = problem.denseOutput(true).integrate(pool);
+        var series = full.timeSeries();
+        int count = series.t().length;
+        assertTrue(count > 256);
+        int[] calls = {0};
+        var last = problem.denseOutput(false).onStep((t, y) -> {
+            int j = ++calls[0];
+            assertEquals(series.t()[j], t);
+            assertEquals(series.y()[j], y[0]);
+            assertEquals(series.y()[count + j], y[1]);
+        }).integrate(pool).timeSeries();
+        assertEquals(count - 1, calls[0]);
+        assertArrayEquals(new double[]{0}, last.t());
+        IVPMethod other = switch (m) {
+            case RK23, RK45 -> IVPMethod.DOP853;
+            case DOP853 -> IVPMethod.RK23;
+            default -> m;
+        };
+        new IVPIntegral(other).bounds(0, 1).initialState(7).equation((t, y, dy) -> {
+            assertEquals(1, y.length);
+            assertEquals(1, dy.length);
+            dy[0] = -y[0];
+        }).denseOutput(true).integrate(pool);
+        assertArrayEquals(new double[]{Math.E, 2 * Math.exp(2)}, last.y(), 2e-6);
+        double[] out = new double[2];
+        for (int j = 0; j <= 101; j++) {
+            double t = j / 101.0;
+            full.denseOutput().interpolate(t, out);
+            assertEquals(Math.exp(1 - t), out[0], 2e-6);
+            assertEquals(2 * Math.exp(2 - 2 * t), out[1], 2e-6);
+        }
+    }
+
+    @Test
+    void terminalEventClipsStreamGridAndHistory() {
+        double[] streamed = new double[2];
+        var sol = new IVPIntegral(IVPMethod.DOP853).bounds(0, 1).firstStep(1)
+                .initialState(0).equation((t, y, dy) -> dy[0] = 2 * t)
+                .evalAt(new double[]{0, .25, .5, .51, 1}).denseOutput(true)
+                .onStep((t, y) -> { streamed[0] = t; streamed[1] = y[0]; })
+                .detectors(new ODEEvent((t, y) -> t - .5, ODEEvent.Trigger.EITHER, 1)).integrate();
+        assertArrayEquals(new double[]{.5, .25}, streamed, 1e-12);
+        assertArrayEquals(new double[]{0, .25, .5}, sol.timeSeries().t());
+        assertArrayEquals(new double[]{0, .0625, .25}, sol.timeSeries().y(), 1e-12);
+        double[] out = new double[1];
+        sol.denseOutput().interpolate(.375, out);
+        assertEquals(.375 * .375, out[0], 1e-12);
+        assertThrows(IllegalArgumentException.class, () -> sol.denseOutput().interpolate(.51, out));
+    }
+
+    @Test
+    void dop853OnlyExtendsStepsWithInteriorSamples() {
+        int[] calls = {0};
+        var problem = new IVPIntegral(IVPMethod.DOP853).bounds(0, 1).firstStep(.25).maxStep(.25)
+                .initialState(1).equation((t, y, dy) -> { calls[0]++; dy[0] = -y[0]; });
+        var pool = IVPIntegral.workspace(IVPMethod.DOP853);
+        var plain = problem.integrate(pool);
+        assertEquals(1 + 4 * 12, calls[0]);
+        assertEquals(calls[0], plain.functionEvaluations());
+        assertNull(pool.interpCoeffs);
+        calls[0] = 0;
+        var grid = problem.evalAt(new double[]{0, .1, .2, .25, 1}).integrate(pool);
+        assertEquals(plain.functionEvaluations() + 3, calls[0]);
+        assertEquals(calls[0], grid.functionEvaluations());
+        calls[0] = 0;
+        var dense = problem.denseOutput(true).integrate(pool);
+        assertEquals(plain.functionEvaluations() + 12, calls[0]);
+        assertEquals(calls[0], dense.functionEvaluations());
+        assertThrows(IllegalArgumentException.class, () -> problem.finalOnly().integrate(pool));
+        var last = problem.evalAt(null).denseOutput(false).integrate(pool).timeSeries();
+        assertArrayEquals(new double[]{1}, last.t());
+        assertArrayEquals(new double[]{plain.timeSeries().y()[4]}, last.y());
+    }
+
+    @Test
+    void streamingFailureKeepsOnlyLastAcceptedState() {
+        var problem = new IVPIntegral(IVPMethod.RK45).bounds(1, 2).initialState(3)
+                .firstStep(.25).maxStep(.25).denseOutput(true)
+                .tolerances(1e-10, 1e-12)
+                .equation((t, y, dy) -> dy[0] = t <= 1.25 ? 1 : 1e60);
+        var failed = problem.onStep((t, y) -> assertEquals(1.25, t)).integrate();
+        assertEquals(Trajectory.Status.FAILED, failed.status());
+        assertArrayEquals(new double[]{1.25}, failed.timeSeries().t());
+        assertArrayEquals(new double[]{3.25}, failed.timeSeries().y(), 1e-12);
+        assertThrows(IllegalArgumentException.class, () -> failed.denseOutput().interpolate(1.5, new double[1]));
+        var error = new IllegalStateException("consumer stopped");
+        assertSame(error, assertThrows(IllegalStateException.class,
+                () -> problem.onStep((t, y) -> { throw error; }).integrate()));
+    }
+
+    @Test
     void evalAtForward() {
         double rtol = 1e-3, atol = 1e-6;
         double[] ts = {5.0, 6.0, 7.0, 8.0, 9.0};

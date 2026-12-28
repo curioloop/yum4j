@@ -40,19 +40,21 @@ public class RadauPool extends ImplicitPool {
     }
 
     /**
-     * Radau dense output interpolation from snapshot (cubic polynomial).
-     * snapshot format: [yOld[0..n-1], Q[0..n-1][0..2] flat (n×3, row-major)]
+     * Evaluates the Radau cubic from the live predictor or a saved history block.
+     * At {@code offset}, the n starting values are followed by Q (n×3, row-major).
+     * Unlike standard RK interpolation, Q already incorporates the step size.
      */
-    @Override
-    public void interpolate(double t, double[] snapshot, double tOld, double tCur, double[] out) {
+    public static void evaluate(double t, double[] snapshot, int offset, int n,
+                                double tOld, double tCur, double[] out) {
         double h = tCur - tOld;
         double x = (t - tOld) / h;
         double x2 = x * x, x3 = x2 * x;
         for (int i = 0; i < n; i++) {
-            out[i] = snapshot[i]
-                   + snapshot[n + i * 3]     * x
-                   + snapshot[n + i * 3 + 1] * x2
-                   + snapshot[n + i * 3 + 2] * x3;
+            int q = offset + n + i * 3;
+            out[i] = snapshot[offset + i]
+                   + snapshot[q]     * x
+                   + snapshot[q + 1] * x2
+                   + snapshot[q + 2] * x3;
         }
     }
 
@@ -64,20 +66,8 @@ public class RadauPool extends ImplicitPool {
      *   y = Q · p + yOld
      * interpCoeffs stores [yOld[0..n-1], Q[0..n-1][0..2] flat (n×3, row-major)]
      */
-    @Override
     public void interpolate(double t, double[] out) {
         if (interpCoeffs == null) throw new IllegalStateException("No interpolation data");
-        double h = tCur - tOld;
-        double x = (t - tOld) / h;
-        double x2 = x * x;
-        double x3 = x2 * x;
-        // out[i] = yOld[i] + Q[i][0]*x + Q[i][1]*x^2 + Q[i][2]*x^3
-        for (int i = 0; i < n; i++) {
-            double yOldI = interpCoeffs[i];
-            double q0 = interpCoeffs[n + i * 3];
-            double q1 = interpCoeffs[n + i * 3 + 1];
-            double q2 = interpCoeffs[n + i * 3 + 2];
-            out[i] = yOldI + q0 * x + q1 * x2 + q2 * x3;
-        }
+        evaluate(t, interpCoeffs, 0, n, tOld, tCur, out);
     }
 }
