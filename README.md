@@ -675,6 +675,22 @@ for (double[] mat : matrices) {
 }
 ```
 
+For a square non-pivoted QR factorization, `qr.solveMultiple(B, nrhs)`
+overwrites the row-major `n × nrhs` matrix with the solutions. It applies
+Qᵀ to all columns together and reuses the factorization workspace, as does
+`qr.inverse(dst)`. SVD solves with rank ≥ 64 normally use the workspace for
+the projected coefficients, so `svd.solve(b, b, rank)` needs no copy of
+the input when `b` has room for the solution. Do not share a workspace
+between concurrent solves or reuse it while an earlier factorization is in use.
+
+Repeated QR decompositions with the same dimensions and pivoting mode reuse
+the workspace size calculation. Blocked QR stores the compact WY update in
+contiguous rows. LU recursively splits panels for `min(m,n) >= 192`, and
+lower Cholesky solves four panel rows together. Bidiagonal reduction uses
+direct reflectors for up to 65,536 entries and otherwise selects blocking
+according to the available workspace. SVD applies adjacent right rotations
+in row batches without changing the rotation order within a row.
+
 #### Decomposition result methods
 
 | Class | Key result methods |

@@ -12,6 +12,19 @@ class DgetrTest {
     private static final double TOL = 1e-10;
 
     @Test
+    void recursivePanelsPreserveGlobalSingularIndexAndOffsets() {
+        int m = 207, n = 195, lda = n + 4;
+        double[] a = new double[m * lda];
+        int[] pivots = new int[n + 3];
+        for (int j = 0; j < n; j++) {
+            if (j != 111) a[2 + (m - 1 - j) * lda + j] = 1;
+        }
+        assertEquals(112, BLAS.dgetrf(m, n, a, 2, lda, pivots, 3));
+        assertEquals(m - 1, pivots[3]);
+        assertEquals(0, pivots[2]);
+    }
+
+    @Test
     void testBasic() {
         double[] A = {
             2, 1, 1,
@@ -236,19 +249,24 @@ class DgetrTest {
 
     @Test
     void testLargeMatrix() {
-        int n = 100;
+        int n = 259;
         java.util.Random rand = new java.util.Random(42);
         double[] A = new double[n * n];
+        double[] b = new double[n];
         for (int i = 0; i < n; i++) {
             for (int j = 0; j < n; j++) {
                 A[i * n + j] = rand.nextDouble();
+                b[i] += A[i * n + j];
             }
-            A[i * n + i] += n;
+            A[i * n + (n - 1 - i)] += n;
+            b[i] += n;
         }
         int[] ipiv = new int[n];
 
         int info = Dgetr.dgetrf(n, n, A, 0, n, ipiv, 0);
         assertEquals(0, info);
+        Dgetr.dgetrs(BLAS.Trans.NoTrans, n, 1, A, 0, n, ipiv, 0, b, 0, 1);
+        for (double value : b) assertEquals(1, value, TOL);
     }
 
     @Test

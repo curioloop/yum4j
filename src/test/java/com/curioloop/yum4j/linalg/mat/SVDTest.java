@@ -9,10 +9,45 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class SVDTest {
 
     private static final double EPSILON = 1e-8;
+
+    @Test
+    void blockedInPlaceSolveRecoversKnownVector() {
+        int n = 259;
+        double[] a = new java.util.Random(42).doubles(n * n, -1, 1).toArray();
+        double[] b = new double[n];
+        for (int i = 0; i < n; i++) {
+            a[i * n + i] = n;
+            for (int j = 0; j < n; j++) b[i] += a[i * n + j];
+        }
+        SVD svd = SVD.decompose(a, n, n);
+        svd.solve(b, b, n);
+        for (double value : b) assertEquals(1, value, EPSILON);
+    }
+
+    @Test
+    void truncatedSolveReusesWorkspaceForRectangularFactors() {
+        int m = 80, n = 97;
+        var random = new java.util.Random(42);
+        SVD svd = SVD.decompose(random.doubles(m * n, -1, 1).toArray(), m, n);
+        double[] b = random.doubles(m, -1, 1).toArray();
+        double[] x = new double[n];
+        for (int rank : new int[]{m, 64}) {
+            double[] expected = new double[n];
+            for (int k = 0; k < rank; k++) {
+                double dot = 0;
+                for (int i = 0; i < m; i++) dot += svd.U()[i * m + k] * b[i];
+                double scale = dot / svd.singularValues()[k];
+                for (int j = 0; j < n; j++) expected[j] += scale * svd.VT()[k * n + j];
+            }
+            svd.solve(b, x, rank);
+            for (int j = 0; j < n; j++) assertEquals(expected[j], x[j], EPSILON);
+        }
+    }
 
     private static double[] sampleMatrix(int m, int n) {
         double[] A = new double[m * n];

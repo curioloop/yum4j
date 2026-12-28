@@ -10,10 +10,53 @@ import java.lang.reflect.Field;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class QRTest {
 
     private static final double EPSILON = 1e-10;
+
+    @Test
+    void workspaceTracksShapeAndPivotingChanges() {
+        QR.Pool pool = QR.workspace();
+        for (boolean pivot : new boolean[]{false, true, false}) {
+            for (int n : new int[]{7, 7, 39, 39}) {
+                int m = n + 4;
+                double[] a = new java.util.Random(n).doubles(m * n, -1, 1).toArray();
+                QR qr = QR.decompose(a, m, n, pivot, pool);
+                assertEquals(n, qr.rank());
+            }
+        }
+    }
+
+    @Test
+    void blockedInverseAndMultipleRhsReuseFactors() {
+        int n = 137;
+        double[] a = new java.util.Random(42).doubles(n * n, -1, 1).toArray();
+        for (int i = 0; i < n; i++) a[i * n + i] = n;
+        QR qr = QR.decompose(a.clone(), n, n);
+        double[] result = qr.solveMultiple(a.clone(), n);
+        for (int i = 0; i < n * n; i++) {
+            assertEquals(i % (n + 1) == 0 ? 1 : 0, result[i], EPSILON);
+        }
+        double[] inverse = qr.inverse(result);
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < n; j++) {
+                double sum = 0;
+                for (int k = 0; k < n; k++) sum += a[i * n + k] * inverse[k * n + j];
+                assertEquals(i == j ? 1 : 0, sum, EPSILON);
+            }
+        }
+    }
+
+    @Test
+    void moreRightHandSidesThanInitialWorkspace() {
+        QR qr = QR.decompose(new double[]{3, 1, 1, 2}, 2, 2);
+        double[] b = new double[258];
+        java.util.Arrays.fill(b, 5);
+        qr.solveMultiple(b, 129);
+        for (int i = 0; i < b.length; i++) assertEquals(i < 129 ? 1 : 2, b[i], EPSILON);
+    }
 
     private static double readCondition(QR qr) {
         try {

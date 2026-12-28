@@ -12,6 +12,21 @@ class DlabrdTest {
     private static final double TOL = 1e-10;
 
     @Test
+    void stridedTransposePanelOverwritesOnlyRequestedEntries() {
+        int m = 79, n = 71, lda = n + 4;
+        var random = new java.util.Random(42);
+        double[] a = random.doubles(m * lda).toArray(), x = random.doubles(m * 3).toArray();
+        double[] y = random.doubles(n * 11).toArray(), ref = y.clone();
+        for (int j = 0; j < n; j++) {
+            double sum = 0;
+            for (int i = 0; i < m; i++) sum = Math.fma(a[2 + i * lda + j], x[1 + i * 3], sum);
+            ref[3 + j * 11] = sum;
+        }
+        Dlabrd.panelDgemvTrans(m, n, 1, a, 2, lda, x, 1, 3, 0, y, 3, 11);
+        assertArrayEquals(ref, y, TOL);
+    }
+
+    @Test
     void testBasic() {
         int m = 4, n = 5, nb = 2;
         double[] A = {

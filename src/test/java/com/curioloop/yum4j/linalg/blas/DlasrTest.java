@@ -344,7 +344,8 @@ class DlasrTest {
         int[][] shapes = {
             {4, 7},
             {9, 5},
-            {16, 13}
+            {16, 13},
+            {19, 67}
         };
 
         for (BLAS.Side side : sides) {

@@ -3,6 +3,8 @@
  */
 package com.curioloop.yum4j.linalg.blas;
 
+import jdk.incubator.vector.DoubleVector;
+
 /**
  * DLASR: Applies a sequence of plane rotations to a matrix.
  * 
@@ -122,6 +124,46 @@ interface Dlasr {
     private static void applyRight(char pivot, char direct, int m, int n,
                                    double[] c, int cOff, double[] s, int sOff,
                                    double[] a, int aOff, int lda) {
+        if (pivot == 'V' && n >= 8 && m >= 4 && (direct == 'F' || direct == 'B')) {
+            // Keep the shared column of adjacent rotations in registers across four rows.
+            int step = direct == 'F' ? 1 : -1;
+            int start = direct == 'F' ? 0 : n - 1;
+            int i = 0;
+            for (; i + 3 < m; i += 4) {
+                int p = aOff + i * lda + start;
+                double x0 = a[p], x1 = a[p + lda], x2 = a[p + 2 * lda], x3 = a[p + 3 * lda];
+                for (int k = 0; k < n - 1; k++) {
+                    int j = direct == 'F' ? k : n - 2 - k;
+                    double cs = c[cOff + j], sn = direct == 'F' ? s[sOff + j] : -s[sOff + j];
+                    int q = p + step;
+                    double y0 = a[q], y1 = a[q + lda], y2 = a[q + 2 * lda], y3 = a[q + 3 * lda];
+                    if (isIdentityRotation(cs, sn)) {
+                        a[p] = x0;
+                        a[p + lda] = x1;
+                        a[p + 2 * lda] = x2;
+                        a[p + 3 * lda] = x3;
+                        x0 = y0; x1 = y1; x2 = y2; x3 = y3;
+                    } else {
+                        a[p] = sn * y0 + cs * x0;
+                        a[p + lda] = sn * y1 + cs * x1;
+                        a[p + 2 * lda] = sn * y2 + cs * x2;
+                        a[p + 3 * lda] = sn * y3 + cs * x3;
+                        x0 = cs * y0 - sn * x0;
+                        x1 = cs * y1 - sn * x1;
+                        x2 = cs * y2 - sn * x2;
+                        x3 = cs * y3 - sn * x3;
+                    }
+                    p = q;
+                }
+                a[p] = x0;
+                a[p + lda] = x1;
+                a[p + 2 * lda] = x2;
+                a[p + 3 * lda] = x3;
+            }
+            if (i == m) return;
+            aOff += i * lda;
+            m -= i;
+        }
         switch (pivot) {
             case 'V' -> {
                 if (direct == 'F') {
@@ -198,6 +240,18 @@ interface Dlasr {
 
     private static void rotateRows(int n, double c, double s, double[] a, int rowAOff, int rowBOff) {
         int col = 0;
+        if (n >= 64 && SIMD.supportDaxpy()) {
+            var species = Gate.SPECIES;
+            var cs = DoubleVector.broadcast(species, c);
+            var sn = DoubleVector.broadcast(species, s);
+            int end = species.loopBound(n);
+            for (; col < end; col += Gate.LANES) {
+                var x = DoubleVector.fromArray(species, a, rowAOff + col);
+                var y = DoubleVector.fromArray(species, a, rowBOff + col);
+                cs.mul(y).sub(sn.mul(x)).intoArray(a, rowBOff + col);
+                sn.mul(y).add(cs.mul(x)).intoArray(a, rowAOff + col);
+            }
+        }
         int unrolled = n & ~3;
         for (; col < unrolled; col += 4) {
             double a0 = a[rowAOff + col];

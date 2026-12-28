@@ -51,6 +51,18 @@ interface Dgetr {
                 if (j < m - 1) {
                     double aj = A[aOff + j * lda + j];
                     if (abs(aj) >= SFMIN) {
+                        if (n <= 16 && j + 1 < mn) {
+                            // Keep each narrow panel row hot between scaling and elimination.
+                            double inv = 1.0 / aj;
+                            int pivot = aOff + j * lda + j;
+                            for (int i = j + 1, row = pivot + lda; i < m; i++, row += lda) {
+                                double multiplier = A[row] *= inv;
+                                if (multiplier != 0.0) {
+                                    Dger.dgerRowUpdateContiguous(n - j - 1, -multiplier, A, pivot + 1, A, row + 1);
+                                }
+                            }
+                            continue;
+                        }
                         BLAS.dscal(m - j - 1, 1.0 / aj, A, aOff + (j + 1) * lda + j, lda);
                     } else {
                         for (int i = 0; i < m - j - 1; i++) {
@@ -81,6 +93,13 @@ interface Dgetr {
         if (mn == 0) return 0;
 
         int nb = Ilaenv.ilaenv(1, "DGETRF", " ", m, n, -1, -1);
+        if (mn >= 256) nb = min(nb, 32);
+        return factorPanels(m, n, A, aOff, lda, ipiv, ipivOff, nb, mn >= 192 ? 16 : nb);
+    }
+
+    private static int factorPanels(int m, int n, double[] A, int aOff, int lda,
+                                    int[] ipiv, int ipivOff, int nb, int leaf) {
+        int mn = min(m, n);
         if (nb <= 1 || mn <= nb) {
             return dgetf2(m, n, A, aOff, lda, ipiv, ipivOff);
         }
@@ -90,7 +109,9 @@ interface Dgetr {
         for (int j = 0; j < mn; j += nb) {
             int jb = min(mn - j, nb);
 
-            int blockInfo = dgetf2(m - j, jb, A, aOff + j * lda + j, lda, ipiv, ipivOff + j);
+            int blockInfo = jb <= leaf
+                    ? dgetf2(m - j, jb, A, aOff + j * lda + j, lda, ipiv, ipivOff + j)
+                    : factorPanels(m - j, jb, A, aOff + j * lda + j, lda, ipiv, ipivOff + j, jb / 2, leaf);
             if (blockInfo != 0 && info == 0) {
                 info = blockInfo + j;
             }

@@ -12,6 +12,27 @@ class DpotrTest {
     private static final double TOL = 1e-10;
 
     @Test
+    void lowerPanelsWithPaddedLastBlock() {
+        int n = 259, lda = n + 3;
+        double[] a = new double[n * lda], b = new double[n];
+        java.util.Random random = new java.util.Random(42);
+        for (int i = 0; i < n; i++) {
+            a[i * lda + i] = n;
+            b[i] += n;
+            for (int j = 0; j < i; j++) {
+                double v = random.nextDouble() - 0.5;
+                a[i * lda + j] = v;
+                a[j * lda + i] = Double.NaN;
+                b[i] += v;
+                b[j] += v;
+            }
+        }
+        assertEquals(0, BLAS.dpotrf(BLAS.Uplo.Lower, n, a, 0, lda));
+        BLAS.dpotrs(BLAS.Uplo.Lower, n, 1, a, 0, lda, b, 0, 1);
+        for (double value : b) assertEquals(1, value, TOL);
+    }
+
+    @Test
     void testUpper() {
         double[] A = {
             4, 2, 2,

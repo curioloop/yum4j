@@ -51,7 +51,8 @@ interface Dgebrd {
 
         int nx = minmn;
         int ws = max(m, n);
-        if (1 < nb && nb < minmn) {
+        // Direct reflector updates avoid building X and Y for small working sets.
+        if (1 < nb && nb < minmn && (long) m * n > 256 * 256) {
             nx = max(nb, Ilaenv.ilaenv(3, "DGEBRD", " ", m, n, -1, -1));
             if (nx < minmn) {
                 ws = (m + n) * nb;
@@ -69,16 +70,17 @@ interface Dgebrd {
 
         int ldworkx = nb;
         int ldworky = nb;
+        int yOff = workOff + m * ldworkx;
         int i = 0;
         for (i = 0; i < minmn - nx; i += nb) {
             int ib = min(minmn - i, nb);
             Dlabrd.dlabrd(m - i, n - i, ib, A, aOff + i * lda + i, lda,
                           d, dOff + i, e, eOff + i, tauQ, tauQOff + i, tauP, tauPOff + i,
-                          work, workOff, ldworkx, work, workOff + m * ldworkx, ldworky);
+                          work, workOff, ldworkx, work, yOff, ldworky);
 
             BLAS.dgemm(BLAS.Trans.NoTrans, BLAS.Trans.Trans, m - i - nb, n - i - nb, nb,
                        -1, A, aOff + (i + nb) * lda + i, lda,
-                       work, workOff + nb * ldworky, ldworky,
+                       work, yOff + nb * ldworky, ldworky,
                        1, A, aOff + (i + nb) * lda + i + nb, lda);
 
             BLAS.dgemm(BLAS.Trans.NoTrans, BLAS.Trans.NoTrans, m - i - nb, n - i - nb, nb,

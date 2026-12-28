@@ -12,6 +12,19 @@ class DgeqrTest {
     private static final double TOL = 1e-10;
 
     @Test
+    void blockedTallFactorizationWithReducedWorkspace() {
+        int m = 213, n = 151, lda = n + 5, lwork = n * 11;
+        double[] a = new java.util.Random(42).doubles(m * lda, -1, 1).toArray();
+        double[] expected = a.clone(), tau = new double[n], ref = new double[n];
+        double[] work = new double[lwork + 4];
+        Dgeqr.dgeqr2(m, n, expected, 2, lda, ref, 0, new double[n], 0);
+        assertEquals(0, Dgeqr.dgeqrf(m, n, a, 2, lda, tau, 0, work, 3, lwork));
+        assertArrayEquals(expected, a, TOL);
+        assertArrayEquals(ref, tau, TOL);
+        assertEquals(0, work[lwork + 3]);
+    }
+
+    @Test
     void testDgeqr2Basic() {
         double[] A = {
             1, 2, 3,

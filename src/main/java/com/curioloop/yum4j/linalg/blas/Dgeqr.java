@@ -90,8 +90,8 @@ interface Dgeqr {
                 dgeqr2(m - i, ib, A, aOff + i * lda + i, lda, tau, tauOff + i, work, workOff);
                 if (i + ib < n) {
                     Dlarft.dlarftForwardColWise(A, aOff + i * lda + i, lda, tau, tauOff + i, work, workOff, ldwork, m - i, ib);
-                    Dlarfb.dlarfbLeftForwardColWise(A, aOff + i * lda + i, lda, work, workOff, ldwork,
-                                A, aOff + i * lda + i + ib, lda, work, workOff + ib * ldwork, ldwork, m - i, n - i - ib, ib);
+                    updateTrailing(m - i, n - i - ib, ib, A, aOff + i * lda + i, lda,
+                            work, workOff, ldwork);
                 }
             }
         }
@@ -102,6 +102,31 @@ interface Dgeqr {
 
         work[workOff] = iws;
         return 0;
+    }
+
+    private static void updateTrailing(int m, int n, int k, double[] a, int v, int lda,
+                                       double[] work, int t, int ldt) {
+        // Store W = T^T (V^T C) as k contiguous rows after T.
+        int c = v + k, w = t + k * ldt;
+        for (int i = 0; i < k; i++) {
+            System.arraycopy(a, c + i * lda, work, w + i * n, n);
+            for (int j = 0; j < i; j++) {
+                BLAS.daxpy(n, a[v + i * lda + j], a, c + i * lda, 1, work, w + j * n, 1);
+            }
+        }
+        BLAS.dgemm(BLAS.Trans.Trans, BLAS.Trans.NoTrans, k, n, m - k, 1,
+                a, v + k * lda, lda, a, c + k * lda, lda, 1, work, w, n);
+        for (int i = k - 1; i >= 0; i--) {
+            for (int j = i + 1; j < k; j++) {
+                BLAS.daxpy(n, work[t + i * ldt + j], work, w + i * n, 1, work, w + j * n, 1);
+            }
+            BLAS.dscal(n, work[t + i * ldt + i], work, w + i * n, 1);
+        }
+        BLAS.dgemm(BLAS.Trans.NoTrans, BLAS.Trans.NoTrans, m - k, n, k, -1,
+                a, v + k * lda, lda, work, w, n, 1, a, c + k * lda, lda);
+        BLAS.dtrmm(BLAS.Side.Left, BLAS.Uplo.Lower, BLAS.Trans.NoTrans, BLAS.Diag.Unit,
+                k, n, 1, a, v, lda, work, w, n);
+        for (int i = 0; i < k; i++) BLAS.daxpy(n, -1, work, w + i * n, 1, a, c + i * lda, 1);
     }
 
     static void dorg2r(int m, int n, int k, double[] A, int aOff, int lda,

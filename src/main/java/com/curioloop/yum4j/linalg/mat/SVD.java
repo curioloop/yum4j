@@ -274,8 +274,16 @@ public final class SVD implements Decomposition {
         if (x == null || x.length < n) {
             x = new double[n];
         }
-        double[] rhs = x == b ? b.clone() : b;
         int uCols = uCols();
+        if (rank >= 64 && b != pool.work() && x != pool.work()) {
+            // Finish reading b before writing x, including in-place solves.
+            double[] coeff = pool.work();
+            BLAS.dgemv(BLAS.Trans.Trans, m, rank, 1, U, 0, uCols, b, 0, 1, 0, coeff, 0, 1);
+            for (int i = 0; i < rank; i++) coeff[i] /= s[i];
+            BLAS.dgemv(BLAS.Trans.Trans, rank, n, 1, VT, 0, n, coeff, 0, 1, 0, x, 0, 1);
+            return x;
+        }
+        double[] rhs = x == b ? b.clone() : b;
         BLAS.dset(n, 0.0, x, 0, 1);
         for (int i = 0; i < rank; i++) {
             double coeff = BLAS.ddot(m, U, i, uCols, rhs, 0, 1) / s[i];

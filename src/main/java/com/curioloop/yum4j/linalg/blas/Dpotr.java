@@ -93,6 +93,7 @@ interface Dpotr {
 
         boolean lower = uplo == BLAS.Uplo.Lower;
         int nb = Ilaenv.ilaenv(1, "DPOTRF", String.valueOf(uplo.code), n, -1, -1, -1);
+        if (lower && n >= 256) nb = min(nb, 32);
 
         if (nb <= 1 || n <= nb) {
             return dpotf2(uplo, n, A, aOff, lda) ? 0 : 1;
@@ -117,12 +118,36 @@ interface Dpotr {
                         A, aOff + j * lda, lda,
                         1.0, A, aOff + (j + jb) * lda + j, lda);
 
-                BLAS.dtrsm(BLAS.Side.Right, BLAS.Uplo.Lower, BLAS.Trans.Trans, BLAS.Diag.NonUnit, n - j - jb, jb, 1.0,
-                        A, aOff + j * lda + j, lda,
-                        A, aOff + (j + jb) * lda + j, lda);
+                solveLowerPanel(n - j - jb, jb, A, aOff + j * lda + j, lda);
             }
         }
         return 0;
+    }
+
+    private static void solveLowerPanel(int rows, int k, double[] a, int off, int lda) {
+        int b = off + k * lda;
+        int i = 0;
+        for (; i + 3 < rows; i += 4, b += 4 * lda) {
+            for (int j = 0; j < k; j++) {
+                int row = off + j * lda;
+                double x0 = a[b + j], x1 = a[b + lda + j];
+                double x2 = a[b + 2 * lda + j], x3 = a[b + 3 * lda + j];
+                for (int p = 0; p < j; p++) {
+                    double v = -a[row + p];
+                    x0 = Math.fma(v, a[b + p], x0);
+                    x1 = Math.fma(v, a[b + lda + p], x1);
+                    x2 = Math.fma(v, a[b + 2 * lda + p], x2);
+                    x3 = Math.fma(v, a[b + 3 * lda + p], x3);
+                }
+                double diag = a[row + j];
+                a[b + j] = x0 / diag;
+                a[b + lda + j] = x1 / diag;
+                a[b + 2 * lda + j] = x2 / diag;
+                a[b + 3 * lda + j] = x3 / diag;
+            }
+        }
+        if (i < rows) BLAS.dtrsm(BLAS.Side.Right, BLAS.Uplo.Lower, BLAS.Trans.Trans,
+                BLAS.Diag.NonUnit, rows - i, k, 1, a, off, lda, a, b, lda);
     }
 
     static int dpotrfUpper(int n, double[] A, int aOff, int lda, int nb) {

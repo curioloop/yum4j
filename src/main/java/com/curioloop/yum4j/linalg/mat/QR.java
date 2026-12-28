@@ -20,6 +20,8 @@ public final class QR implements Decomposition {
     }
 
     public static final class Pool extends Decomposition.Workspace {
+        private int rows, cols;
+        private boolean pivoted;
         /** Householder reflection factors */
         public double[] tau;
 
@@ -39,7 +41,8 @@ public final class QR implements Decomposition {
                 tau = new double[k];
             }
 
-            double[] tmp = new double[1];
+            if (rows == m && cols == n && pivoted == pivoting) return this;
+            double[] tmp = work == null ? new double[1] : work;
             BLAS.dorgqr(m, m, k, null, 0, m, null, 0, tmp, 0, -1);
             int qWork = (int) tmp[0];
 
@@ -51,6 +54,9 @@ public final class QR implements Decomposition {
                 ensureWork(Math.max(Math.max((int) tmp[0], qWork), 3 * n));
             }
             ensureIwork(n);
+            rows = m;
+            cols = n;
+            pivoted = pivoting;
             return this;
         }
     }
@@ -303,21 +309,8 @@ public final class QR implements Decomposition {
         if (Ainv == null || Ainv.length < n * n) {
             Ainv = new double[n * n];
         }
-        double[] rhs = new double[n];
-        double[] work = pool.work();
-        for (int col = 0; col < n; col++) {
-            BLAS.dset(n, 0.0, rhs, 0, 1);
-            rhs[col] = 1.0;
-            applyQt(rhs, n, work, 0);
-            if (!BLAS.dtrtrs(BLAS.Uplo.Upper, BLAS.Trans.NoTrans, BLAS.Diag.NonUnit,
-                    n, 1, QR, 0, this.n, rhs, 0, 1)) {
-                throw new ArithmeticException("QR factor is singular");
-            }
-            for (int i = 0; i < n; i++) {
-                Ainv[i * n + col] = rhs[i];
-            }
-        }
-        return Ainv;
+        BLAS.dlaset(BLAS.Uplo.All, n, n, 0, 1, Ainv, 0, n);
+        return solveSquare(Ainv, n);
     }
 
     /**
@@ -407,8 +400,23 @@ public final class QR implements Decomposition {
             throw new IllegalStateException("Multi-RHS solve requires a square QR factorization");
         }
         requireWellConditioned();
-        for (int j = 0; j < nrhs; j++) {
-            applyQtCol(B, n, pool.work(), 0, j, nrhs);
+        return solveSquare(B, nrhs);
+    }
+
+    private double[] solveSquare(double[] B, int nrhs) {
+        if (nrhs == 1) {
+            applyQt(B, n, pool.work(), 0);
+        } else if (nrhs >= 32 && n > 32) {
+            BLAS.dormqr(BLAS.Side.Left, BLAS.Trans.Trans, n, nrhs, n, QR, 0, n,
+                    pool.tau, 0, B, 0, nrhs, pool.work(), 0, -1);
+            pool.ensureWork((int) pool.work()[0]);
+            int info = BLAS.dormqr(BLAS.Side.Left, BLAS.Trans.Trans, n, nrhs, n, QR, 0, n,
+                    pool.tau, 0, B, 0, nrhs, pool.work(), 0, pool.work().length);
+            if (info != 0) throw new IllegalStateException("dormqr failed with status=" + info);
+        } else {
+            pool.ensureWork(nrhs);
+            BLAS.dorm2r(BLAS.Side.Left, BLAS.Trans.Trans, n, nrhs, n, QR, 0, n,
+                    pool.tau, 0, B, 0, nrhs, pool.work(), 0);
         }
         if (!BLAS.dtrtrs(BLAS.Uplo.Upper, BLAS.Trans.NoTrans, BLAS.Diag.NonUnit,
                 n, nrhs, QR, 0, this.n, B, 0, nrhs)) {
@@ -497,17 +505,6 @@ public final class QR implements Decomposition {
             double aii = QR[i * n + i];
             QR[i * n + i] = 1.0;
             BLAS.dlarf(BLAS.Side.Left, m - i, 1, QR, i * n + i, n, tau[i], x, i, 1, work, workOff);
-            QR[i * n + i] = aii;
-        }
-    }
-
-    private void applyQtCol(double[] B, int k, double[] work, int workOff, int col, int ldb) {
-        double[] tau = pool.tau;
-        for (int i = 0; i < k; i++) {
-            if (tau[i] == 0.0) continue;
-            double aii = QR[i * n + i];
-            QR[i * n + i] = 1.0;
-            BLAS.dlarf(BLAS.Side.Left, m - i, 1, QR, i * n + i, n, tau[i], B, i * ldb + col, ldb, work, workOff);
             QR[i * n + i] = aii;
         }
     }

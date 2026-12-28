@@ -129,6 +129,30 @@ interface Dlabrd {
             return;
         }
         if (m > SMALL_PANEL_DIM && n > SMALL_PANEL_DIM) {
+            if (incY > 1 && alpha == 1 && beta == 0) {
+                // Complete four columns before writing to the strided Y panel.
+                int j = 0;
+                for (; j + 3 < n; j += 4) {
+                    double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                    for (int i = 0; i < m; i++) {
+                        int p = matrixOff + i * lda + j;
+                        double v = x[xOff + i * incX];
+                        s0 = Math.fma(v, matrix[p], s0);
+                        s1 = Math.fma(v, matrix[p + 1], s1);
+                        s2 = Math.fma(v, matrix[p + 2], s2);
+                        s3 = Math.fma(v, matrix[p + 3], s3);
+                    }
+                    int dst = yOff + j * incY;
+                    y[dst] = s0;
+                    y[dst + incY] = s1;
+                    y[dst + 2 * incY] = s2;
+                    y[dst + 3 * incY] = s3;
+                }
+                matrixOff += j;
+                yOff += j * incY;
+                n -= j;
+                if (n == 0) return;
+            }
             BLAS.dgemv(BLAS.Trans.Trans, m, n, alpha, matrix, matrixOff, lda, x, xOff, incX, beta, y, yOff, incY);
             return;
         }
