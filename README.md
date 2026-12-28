@@ -2,13 +2,14 @@
 
 **Yet Useful Math for Java.**
 
-YUM4J is a high-performance Java toolkit for numerical modeling and scientific computing, with a deliberately unserious name and a very serious test suite. Its scope extends across optimization, integration, differential equations, regression, decompositions, FFTs, filtering, time-series/state-space workflows, and probability distribution APIs.
+YUM4J is a high-performance Java toolkit for numerical modeling and scientific computing, with a deliberately unserious name and a very serious test suite. Its scope extends across optimization, integration, differential equations, regression, decompositions, FFTs, and probability distribution APIs.
+
+Time series analysis and state-space models (including Kalman and particle filters) have moved to [TSA4J](https://github.com/curioloop/tsa4j).
 
 The name is intentionally simple: **Yet Useful Math**. The useful parts include:
 
 - **Solvers**: optimization, root finding, nonlinear least squares, ODE initial value problems
 - **Inference**: regression, likelihood-oriented model fitting, statistical output, future probability distributions
-- **Filters**: Kalman/state-space and time-series building blocks
 - **Transforms**: FFT, real transforms, cosine/sine transforms, spectral utilities
 
 ## Features
@@ -18,7 +19,6 @@ The name is intentionally simple: **Yet Useful Math**. The useful parts include:
 - **Numerical integration**: adaptive GK15, fixed Gauss-Legendre, double-exponential (tanh-sinh / exp-sinh / sinh-sinh), oscillatory, improper, endpoint-singular, Cauchy principal value, Filon, and sampled-data quadrature via `Integrator`
 - **ODE solvers**: adaptive explicit RK (RK23, RK45, DOP853) and implicit stiff solvers (BDF, Radau IIA) with dense output, event detection, and workspace reuse via `Integrator.ode()`
 - **Statistics and inference**: OLS and WLS with SVD/QR solvers, full statistical output via `Regressor`, and Pearson/Spearman/Kendall correlation tests
-- **State-space and time series**: Kalman-oriented layouts, SARIMAX modeling foundations, Engle-Granger/Johansen cointegration tests, and Granger causality tests
 - **Matrix decompositions**: LU, QR, LQ, SVD, Cholesky/LDL^T, Schur, Eigen, GEVD, GGEVD, GSVD via `Decomposer`
 - **Transforms**: complex FFT, real FFT, DCT, and DST with NumPy-compatible APIs; zero-allocation pool mode for hot paths; pocketfft-based mixed-radix, split-radix, and Bluestein algorithms
 - **Reusable workspaces** for low-allocation, high-frequency numerical workloads
@@ -41,7 +41,7 @@ Maven coordinates:
 </dependency>
 ```
 
-Java APIs currently remain under the `com.curioloop.yum4j` package namespace for source compatibility.
+Java APIs use the `com.curioloop.yum4j` package namespace. TSA v2 is intentionally breaking and does not provide a compatibility source set for removed legacy APIs.
 
 ## AI Assistant Integration
 

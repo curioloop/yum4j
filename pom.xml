@@ -242,6 +242,12 @@
             <properties>
                 <!-- Default: match all benchmarks. Override with -Dbenchmarks=<regex>. -->
                 <benchmarks>.*</benchmarks>
+                <jmh.warmupIterations>3</jmh.warmupIterations>
+                <jmh.measurementIterations>5</jmh.measurementIterations>
+                <jmh.measurementTime>1s</jmh.measurementTime>
+                <jmh.profiler>gc</jmh.profiler>
+                <jmh.nobs>256,1024</jmh.nobs>
+                <jmh.kStates>16,32,64</jmh.kStates>
             </properties>
 
             <dependencies>
@@ -347,6 +353,16 @@
                                         <classpath/>
                                         <argument>org.openjdk.jmh.Main</argument>
                                         <argument>${benchmarks}</argument>
+                                        <argument>-wi</argument>
+                                        <argument>${jmh.warmupIterations}</argument>
+                                        <argument>-i</argument>
+                                        <argument>${jmh.measurementIterations}</argument>
+                                        <argument>-r</argument>
+                                        <argument>${jmh.measurementTime}</argument>
+                                        <argument>-prof</argument>
+                                        <argument>${jmh.profiler}</argument>
+                                        <argument>-p=nobs=${jmh.nobs}</argument>
+                                        <argument>-p=kStates=${jmh.kStates}</argument>
                                     </arguments>
                                 </configuration>
                             </execution>

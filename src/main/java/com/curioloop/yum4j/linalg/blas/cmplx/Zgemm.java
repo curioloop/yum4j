@@ -13,7 +13,7 @@ import com.curioloop.yum4j.math.ArrayPool;
  * <p>Storage layout: Each complex number is stored as two consecutive doubles: [real, imag]</p>
  * <p>Reference: BLAS ZGEMM</p>
  */
-interface Zgemm {
+public interface Zgemm {
 
     int BLOCK_M = 32;
     int BLOCK_N = 32;

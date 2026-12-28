@@ -271,32 +271,45 @@ public abstract class ArrayPool<T> {
     // does not already do so (see INIT).
     // ------------------------------------------------------------------
 
+    public static final byte[] EMPTY_BYTES = new byte[0];
+    public static final short[] EMPTY_SHORTS = new short[0];
+    public static final int[] EMPTY_INTS = new int[0];
+    public static final long[] EMPTY_LONGS = new long[0];
+    public static final float[] EMPTY_FLOATS = new float[0];
+    public static final double[] EMPTY_DOUBLES = new double[0];
+
     public static byte[] newByte(int n, boolean init) {
+        if (n == 0) return EMPTY_BYTES;
         if (init || ALLOC == null) return new byte[n];
         return (byte[]) ALLOC.allocate(byte.class, n);
     }
 
     public static short[] newShort(int n, boolean init) {
+        if (n == 0) return EMPTY_SHORTS;
         if (init || ALLOC == null) return new short[n];
         return (short[]) ALLOC.allocate(short.class, n);
     }
 
     public static int[] newInt(int n, boolean init) {
+        if (n == 0) return EMPTY_INTS;
         if (init || ALLOC == null) return new int[n];
         return (int[]) ALLOC.allocate(int.class, n);
     }
 
     public static long[] newLong(int n, boolean init) {
+        if (n == 0) return EMPTY_LONGS;
         if (init || ALLOC == null) return new long[n];
         return (long[]) ALLOC.allocate(long.class, n);
     }
 
     public static float[] newFloat(int n, boolean init) {
+        if (n == 0) return EMPTY_FLOATS;
         if (init || ALLOC == null) return new float[n];
         return (float[]) ALLOC.allocate(float.class, n);
     }
 
     public static double[] newDouble(int n, boolean init) {
+        if (n == 0) return EMPTY_DOUBLES;
         if (init || ALLOC == null) return new double[n];
         return (double[]) ALLOC.allocate(double.class, n);
     }

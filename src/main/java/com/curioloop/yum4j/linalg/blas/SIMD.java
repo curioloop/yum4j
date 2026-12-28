@@ -20,6 +20,7 @@ final class SIMD {
     private static final boolean DGER_SUPPORTED_AT_INIT = detectDger();
     private static final boolean DSYR2_SUPPORTED_AT_INIT = detectDsyr2();
     private static final boolean DSYMV_SUPPORTED_AT_INIT = detectDsymv();
+    private static final boolean DSYMM_SUPPORTED_AT_INIT = detectDsymm();
 
     private SIMD() {
     }
@@ -54,6 +55,10 @@ final class SIMD {
 
     static boolean supportDsymv() {
         return DSYMV_SUPPORTED_AT_INIT;
+    }
+
+    static boolean supportDsymm() {
+        return DSYMM_SUPPORTED_AT_INIT;
     }
 
     private static boolean detectDaxpy() {
@@ -139,6 +144,17 @@ final class SIMD {
         }
         try {
             return DsymvSIMD.probe();
+        } catch (LinkageError e) {
+            return false;
+        }
+    }
+
+    private static boolean detectDsymm() {
+        if (!SIMD_ENABLED) {
+            return false;
+        }
+        try {
+            return Dsymm.DsymmSIMD.probe();
         } catch (LinkageError e) {
             return false;
         }

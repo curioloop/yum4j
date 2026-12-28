@@ -215,8 +215,8 @@ interface Zgetr {
             double maxAbs = 0.0;
 
             for (int i = j; i < m; i++) {
-                double re = A[aOff + (i * lda + j) * 2];
-                double im = A[aOff + (i * lda + j) * 2 + 1];
+                double re = A[(aOff + i * lda + j) * 2];
+                double im = A[(aOff + i * lda + j) * 2 + 1];
                 double absVal = Math.hypot(re, im);
                 if (absVal > maxAbs) {
                     maxAbs = absVal;
@@ -239,30 +239,30 @@ interface Zgetr {
                 }
             }
 
-            if (j < m && (A[aOff + (j * lda + j) * 2] != 0.0 || A[aOff + (j * lda + j) * 2 + 1] != 0.0)) {
+            if (j < m && (A[(aOff + j * lda + j) * 2] != 0.0 || A[(aOff + j * lda + j) * 2 + 1] != 0.0)) {
                 for (int i = j + 1; i < m; i++) {
-                    double ajjRe = A[aOff + (j * lda + j) * 2];
-                    double ajjIm = A[aOff + (j * lda + j) * 2 + 1];
-                    double aijRe = A[aOff + (i * lda + j) * 2];
-                    double aijIm = A[aOff + (i * lda + j) * 2 + 1];
+                    double ajjRe = A[(aOff + j * lda + j) * 2];
+                    double ajjIm = A[(aOff + j * lda + j) * 2 + 1];
+                    double aijRe = A[(aOff + i * lda + j) * 2];
+                    double aijIm = A[(aOff + i * lda + j) * 2 + 1];
 
                     double denom = ajjRe * ajjRe + ajjIm * ajjIm;
                     double multiplierRe = (aijRe * ajjRe + aijIm * ajjIm) / denom;
                     double multiplierIm = (aijIm * ajjRe - aijRe * ajjIm) / denom;
 
-                    A[aOff + (i * lda + j) * 2] = multiplierRe;
-                    A[aOff + (i * lda + j) * 2 + 1] = multiplierIm;
+                    A[(aOff + i * lda + j) * 2] = multiplierRe;
+                    A[(aOff + i * lda + j) * 2 + 1] = multiplierIm;
 
                     for (int k = j + 1; k < n; k++) {
-                        double akjRe = A[aOff + (j * lda + k) * 2];
-                        double akjIm = A[aOff + (j * lda + k) * 2 + 1];
-                        double aikRe = A[aOff + (i * lda + k) * 2];
-                        double aikIm = A[aOff + (i * lda + k) * 2 + 1];
+                        double akjRe = A[(aOff + j * lda + k) * 2];
+                        double akjIm = A[(aOff + j * lda + k) * 2 + 1];
+                        double aikRe = A[(aOff + i * lda + k) * 2];
+                        double aikIm = A[(aOff + i * lda + k) * 2 + 1];
 
                         double tempRe = multiplierRe * akjRe - multiplierIm * akjIm;
                         double tempIm = multiplierRe * akjIm + multiplierIm * akjRe;
-                        A[aOff + (i * lda + k) * 2] = aikRe - tempRe;
-                        A[aOff + (i * lda + k) * 2 + 1] = aikIm - tempIm;
+                        A[(aOff + i * lda + k) * 2] = aikRe - tempRe;
+                        A[(aOff + i * lda + k) * 2 + 1] = aikIm - tempIm;
                     }
                 }
             } else if (j < m && info == 0) {
@@ -281,8 +281,8 @@ interface Zgetr {
             for (int i = 0; i < n; i++) {
                 int j = ipiv[i] - 1;
                 if (j != i) {
-                    int rowI = bOff + i * ldb * 2;
-                    int rowJ = bOff + j * ldb * 2;
+                    int rowI = (bOff + i * ldb) * 2;
+                    int rowJ = (bOff + j * ldb) * 2;
                     for (int k = 0; k < nrhs; k++) {
                         int pI = rowI + k * 2, pJ = rowJ + k * 2;
                         double tmpRe = B[pI], tmpIm = B[pI + 1];
@@ -292,19 +292,19 @@ interface Zgetr {
                 }
             }
             Ztrsm.ztrsm(BLAS.Side.Left, BLAS.Uplo.Lower, BLAS.Trans.NoTrans, BLAS.Diag.Unit,
-                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff, ldb);
+                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff * 2, ldb);
             Ztrsm.ztrsm(BLAS.Side.Left, BLAS.Uplo.Upper, BLAS.Trans.NoTrans, BLAS.Diag.NonUnit,
-                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff, ldb);
+                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff * 2, ldb);
         } else if (trans == BLAS.Trans.Trans) {
             Ztrsm.ztrsm(BLAS.Side.Left, BLAS.Uplo.Upper, BLAS.Trans.Trans, BLAS.Diag.NonUnit,
-                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff, ldb);
+                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff * 2, ldb);
             Ztrsm.ztrsm(BLAS.Side.Left, BLAS.Uplo.Lower, BLAS.Trans.Trans, BLAS.Diag.Unit,
-                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff, ldb);
+                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff * 2, ldb);
             for (int i = n - 1; i >= 0; i--) {
                 int j = ipiv[i] - 1;
                 if (j != i) {
-                    int rowI = bOff + i * ldb * 2;
-                    int rowJ = bOff + j * ldb * 2;
+                    int rowI = (bOff + i * ldb) * 2;
+                    int rowJ = (bOff + j * ldb) * 2;
                     for (int k = 0; k < nrhs; k++) {
                         int pI = rowI + k * 2, pJ = rowJ + k * 2;
                         double tmpRe = B[pI], tmpIm = B[pI + 1];
@@ -315,14 +315,14 @@ interface Zgetr {
             }
         } else {
             Ztrsm.ztrsm(BLAS.Side.Left, BLAS.Uplo.Upper, BLAS.Trans.Conj, BLAS.Diag.NonUnit,
-                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff, ldb);
+                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff * 2, ldb);
             Ztrsm.ztrsm(BLAS.Side.Left, BLAS.Uplo.Lower, BLAS.Trans.Conj, BLAS.Diag.Unit,
-                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff, ldb);
+                    n, nrhs, 1.0, 0.0, A, aOff * 2, lda, B, bOff * 2, ldb);
             for (int i = n - 1; i >= 0; i--) {
                 int j = ipiv[i] - 1;
                 if (j != i) {
-                    int rowI = bOff + i * ldb * 2;
-                    int rowJ = bOff + j * ldb * 2;
+                    int rowI = (bOff + i * ldb) * 2;
+                    int rowJ = (bOff + j * ldb) * 2;
                     for (int k = 0; k < nrhs; k++) {
                         int pI = rowI + k * 2, pJ = rowJ + k * 2;
                         double tmpRe = B[pI], tmpIm = B[pI + 1];

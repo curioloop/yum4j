@@ -4,7 +4,7 @@
 
 ## 1. Library Overview and Installation
 
-YUM4J is a high-performance Java toolkit for numerical modeling and scientific computing, providing optimization, root-finding, numerical integration, ODE solving, linear regression, matrix decomposition, transform, filtering, time-series/state-space, and probability distribution APIs:
+YUM4J is a high-performance Java toolkit for numerical modeling and scientific computing, providing optimization, root-finding, numerical integration, ODE solving, linear regression, matrix decomposition, transform, and probability distribution APIs:
 
 - **CMA-ES**: Covariance Matrix Adaptation Evolution Strategy, suitable for non-convex, non-smooth, and noisy derivative-free global optimization
 - **Differential Evolution**: SciPy-style bounded population optimizer with named mutation/crossover strategies, deferred batch evaluation, constraints, integrality, and optional polishing

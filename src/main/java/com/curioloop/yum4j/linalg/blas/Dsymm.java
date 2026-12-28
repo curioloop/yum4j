@@ -3,6 +3,10 @@
  */
 package com.curioloop.yum4j.linalg.blas;
 
+import jdk.incubator.vector.DoubleVector;
+import jdk.incubator.vector.VectorOperators;
+import jdk.incubator.vector.VectorSpecies;
+
 /**
  * DSYMM — symmetric matrix-matrix multiplication (BLAS Level 3).
  *
@@ -29,6 +33,9 @@ package com.curioloop.yum4j.linalg.blas;
  */
 interface Dsymm {
 
+    /** Minimum inner dimension to engage SIMD kernels. */
+    int SIMD_MIN_DIM = 4;
+
     static void dsymm(BLAS.Side side, BLAS.Uplo uplo, int m, int n,
                       double alpha,
                       double[] A, int aOff, int lda,
@@ -52,12 +59,23 @@ interface Dsymm {
         if (alpha == 0.0) return;
 
         boolean upper = (uplo == BLAS.Uplo.Upper);
+        boolean useSIMD = n >= SIMD_MIN_DIM && SIMD.supportDsymm();
         if (side == BLAS.Side.Left) {
-            if (upper) dsymmLeftUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
-            else       dsymmLeftLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+            if (upper) {
+                if (useSIMD) DsymmSIMD.dsymmLeftUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+                else        dsymmLeftUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+            } else {
+                if (useSIMD) DsymmSIMD.dsymmLeftLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+                else        dsymmLeftLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+            }
         } else {
-            if (upper) dsymmRightUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
-            else       dsymmRightLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+            if (upper) {
+                if (useSIMD) DsymmSIMD.dsymmRightUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+                else        dsymmRightUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+            } else {
+                if (useSIMD) DsymmSIMD.dsymmRightLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+                else        dsymmRightLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+            }
         }
     }
 
@@ -295,6 +313,248 @@ interface Dsymm {
                     C[cRowI + k] = Math.fma(alpha * B[bRowI + j], ajk, C[cRowI + k]);
                 }
             }
+        }
+    }
+
+    // =========================================================================
+    // SIMD-accelerated kernels — dispatch through dsymm() when n >= SIMD_MIN_DIM.
+    // =========================================================================
+    final class DsymmSIMD {
+
+        private static final VectorSpecies<Double> SPECIES = Gate.SPECIES;
+        private static final int LANES = Gate.LANES;
+
+        private DsymmSIMD() {}
+
+        static boolean probe() {
+            if (LANES <= 1) return false;
+            int n = LANES * 4;
+            double[] A = new double[n * n];
+            double[] B = new double[n * n];
+            double[] C = new double[n * n];
+            for (int i = 0; i < n; i++) A[i * n + i] = 1.0;
+            dsymmRightUpper(n, n, 1.0, A, 0, n, B, 0, n, C, 0, n);
+            return true;
+        }
+
+        // =====================================================================
+        // Left, Upper: C += alpha * A * B,  A is m×m upper-symmetric
+        //
+        // SIMD on the inner n-loop: C[i,:] = FMA(aik, B[k,:], C[i,:])
+        //                            C[k,:] = FMA(aik, B[i,:], C[k,:])
+        // Both B rows and C rows are contiguous — trivially vectorizable.
+        // =====================================================================
+        static void dsymmLeftUpper(int m, int n, double alpha,
+                                    double[] A, int aOff, int lda,
+                                    double[] B, int bOff, int ldb,
+                                    double[] C, int cOff, int ldc) {
+            int limit = SPECIES.loopBound(n);
+            for (int i = 0; i < m; i++) {
+                int cRowI = cOff + i * ldc;
+                int bRowI = bOff + i * ldb;
+                // Diagonal
+                double aii = alpha * A[aOff + i * lda + i];
+                int j = 0;
+                for (; j < limit; j += LANES) {
+                    var vB = DoubleVector.fromArray(SPECIES, B, bRowI + j);
+                    var vC = DoubleVector.fromArray(SPECIES, C, cRowI + j);
+                    vB.mul(aii).add(vC).intoArray(C, cRowI + j);  // C[i,:] += aii * B[i,:]
+                }
+                for (; j < n; j++) C[cRowI + j] = Math.fma(aii, B[bRowI + j], C[cRowI + j]);
+                // Off-diagonal
+                for (int k = i + 1; k < m; k++) {
+                    double aik = alpha * A[aOff + i * lda + k];
+                    int cRowK = cOff + k * ldc;
+                    int bRowK = bOff + k * ldb;
+                    j = 0;
+                    for (; j < limit; j += LANES) {
+                        var vBi = DoubleVector.fromArray(SPECIES, B, bRowI + j);
+                        var vBk = DoubleVector.fromArray(SPECIES, B, bRowK + j);
+                        var vCi = DoubleVector.fromArray(SPECIES, C, cRowI + j);
+                        var vCk = DoubleVector.fromArray(SPECIES, C, cRowK + j);
+                        // C[i,:] += aik * B[k,:]
+                        vBk.mul(aik).add(vCi).intoArray(C, cRowI + j);
+                        // C[k,:] += aik * B[i,:]
+                        vBi.mul(aik).add(vCk).intoArray(C, cRowK + j);
+                    }
+                    for (; j < n; j++) {
+                        C[cRowI + j] = Math.fma(aik, B[bRowK + j], C[cRowI + j]);
+                        C[cRowK + j] = Math.fma(aik, B[bRowI + j], C[cRowK + j]);
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Left, Lower: C += alpha * A * B,  A is m×m lower-symmetric
+        //
+        // Same SIMD pattern as LeftUpper; only the triangle index differs (k < i).
+        // =====================================================================
+        static void dsymmLeftLower(int m, int n, double alpha,
+                                    double[] A, int aOff, int lda,
+                                    double[] B, int bOff, int ldb,
+                                    double[] C, int cOff, int ldc) {
+            int limit = SPECIES.loopBound(n);
+            for (int i = 0; i < m; i++) {
+                int cRowI = cOff + i * ldc;
+                int bRowI = bOff + i * ldb;
+                // Diagonal
+                double aii = alpha * A[aOff + i * lda + i];
+                int j = 0;
+                for (; j < limit; j += LANES) {
+                    var vB = DoubleVector.fromArray(SPECIES, B, bRowI + j);
+                    var vC = DoubleVector.fromArray(SPECIES, C, cRowI + j);
+                    vB.mul(aii).add(vC).intoArray(C, cRowI + j);
+                }
+                for (; j < n; j++) C[cRowI + j] = Math.fma(aii, B[bRowI + j], C[cRowI + j]);
+                // Off-diagonal: k < i (lower triangle)
+                for (int k = 0; k < i; k++) {
+                    double aik = alpha * A[aOff + i * lda + k];
+                    int cRowK = cOff + k * ldc;
+                    int bRowK = bOff + k * ldb;
+                    j = 0;
+                    for (; j < limit; j += LANES) {
+                        var vBi = DoubleVector.fromArray(SPECIES, B, bRowI + j);
+                        var vBk = DoubleVector.fromArray(SPECIES, B, bRowK + j);
+                        var vCi = DoubleVector.fromArray(SPECIES, C, cRowI + j);
+                        var vCk = DoubleVector.fromArray(SPECIES, C, cRowK + j);
+                        vBk.mul(aik).add(vCi).intoArray(C, cRowI + j);
+                        vBi.mul(aik).add(vCk).intoArray(C, cRowK + j);
+                    }
+                    for (; j < n; j++) {
+                        C[cRowI + j] = Math.fma(aik, B[bRowK + j], C[cRowI + j]);
+                        C[cRowK + j] = Math.fma(aik, B[bRowI + j], C[cRowK + j]);
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Right, Upper: C += alpha * B * A,  A is n×n upper-symmetric
+        //
+        // k-blocked: process 4 consecutive k values together so the symmetric
+        // accumulation (C[i,k] += α·Σ B[i,j]·A[k,j]) is reduced once per
+        // block instead of once per inner iteration — eliminates the
+        // reduceLanes bottleneck that made SIMD lose to scalar for large n.
+        // =====================================================================
+        static void dsymmRightUpper(int m, int n, double alpha,
+                                     double[] A, int aOff, int lda,
+                                     double[] B, int bOff, int ldb,
+                                     double[] C, int cOff, int ldc) {
+            int limit = SPECIES.loopBound(n);
+            int n4 = (n / 4) * 4;
+            for (int i = 0; i < m; i++) {
+                int cRowI = cOff + i * ldc;
+                int bRowI = bOff + i * ldb;
+                // Diagonal: C[i,j] += alpha * A[j,j] * B[i,j]
+                for (int j = 0; j < n; j++) {
+                    C[cRowI + j] = Math.fma(alpha * A[aOff + j * lda + j], B[bRowI + j], C[cRowI + j]);
+                }
+                // Off-diagonal k-blocks of 4
+                int kBlockLimit = (n / 4) * 4;
+                for (int kb = 0; kb < kBlockLimit; kb += 4) {
+                    int k0 = kb, k1 = kb + 1, k2 = kb + 2, k3 = kb + 3;
+                    double bik0 = alpha * B[bRowI + k0], bik1 = alpha * B[bRowI + k1];
+                    double bik2 = alpha * B[bRowI + k2], bik3 = alpha * B[bRowI + k3];
+                    // --- scalar prefix: intra-block off-diagonals (at most 6 terms) ---
+                    for (int local = 0; local < 4; local++) {
+                        int k = kb + local;
+                        int prefixJ = k + 1;
+                        if (prefixJ <= k3) {
+                            int prefixEnd = Math.min(k3 + 1, n);
+                            for (int j = prefixJ; j < prefixEnd; j++) {
+                                double akj = A[aOff + k * lda + j];
+                                double bik = alpha * B[bRowI + k];
+                                C[cRowI + j] = Math.fma(bik, akj, C[cRowI + j]);
+                                C[cRowI + k] = Math.fma(alpha * B[bRowI + j], akj, C[cRowI + k]);
+                            }
+                        }
+                    }
+                    // --- bulk: shared j range j >= k3+1, pre-aligned to 4 ---
+                    int jStart = Math.max(k3 + 1, ((k3 + 4) / 4) * 4);
+                    int jPrefixEnd = Math.min(jStart, limit);
+                    // scalar prefix to alignment
+                    for (int j = k3 + 1; j < jPrefixEnd; j++) {
+                        for (int local = 0; local < 4; local++) {
+                            int k = kb + local;
+                            if (j > k) {
+                                double akj = A[aOff + k * lda + j];
+                                double bik = alpha * B[bRowI + k];
+                                C[cRowI + j] = Math.fma(bik, akj, C[cRowI + j]);
+                                C[cRowI + k] = Math.fma(alpha * B[bRowI + j], akj, C[cRowI + k]);
+                            }
+                        }
+                    }
+                    // --- SIMD bulk: vector accumulators for symmetric part ---
+                    var bikVec0 = DoubleVector.broadcast(SPECIES, bik0);
+                    var bikVec1 = DoubleVector.broadcast(SPECIES, bik1);
+                    var bikVec2 = DoubleVector.broadcast(SPECIES, bik2);
+                    var bikVec3 = DoubleVector.broadcast(SPECIES, bik3);
+                    var accSym0 = DoubleVector.zero(SPECIES);
+                    var accSym1 = DoubleVector.zero(SPECIES);
+                    var accSym2 = DoubleVector.zero(SPECIES);
+                    var accSym3 = DoubleVector.zero(SPECIES);
+                    for (int j = jStart; j < limit; j += LANES) {
+                        var vA0 = DoubleVector.fromArray(SPECIES, A, aOff + k0 * lda + j);
+                        var vA1 = DoubleVector.fromArray(SPECIES, A, aOff + k1 * lda + j);
+                        var vA2 = DoubleVector.fromArray(SPECIES, A, aOff + k2 * lda + j);
+                        var vA3 = DoubleVector.fromArray(SPECIES, A, aOff + k3 * lda + j);
+                        var vB = DoubleVector.fromArray(SPECIES, B, bRowI + j);
+                        var vC = DoubleVector.fromArray(SPECIES, C, cRowI + j);
+                        // primary: C[i, j:j+LANES] += Σ bik * A[k, j:j+LANES]
+                        vC = vA0.fma(bikVec0, vC);
+                        vC = vA1.fma(bikVec1, vC);
+                        vC = vA2.fma(bikVec2, vC);
+                        vC = vA3.fma(bikVec3, vC);
+                        vC.intoArray(C, cRowI + j);
+                        // symmetric: accumulate B⊙A into vector accumulators
+                        accSym0 = vB.fma(vA0, accSym0);
+                        accSym1 = vB.fma(vA1, accSym1);
+                        accSym2 = vB.fma(vA2, accSym2);
+                        accSym3 = vB.fma(vA3, accSym3);
+                    }
+                    // --- reduce symmetric accumulators (once per block, not per iteration) ---
+                    C[cRowI + k0] += alpha * accSym0.reduceLanes(VectorOperators.ADD);
+                    C[cRowI + k1] += alpha * accSym1.reduceLanes(VectorOperators.ADD);
+                    C[cRowI + k2] += alpha * accSym2.reduceLanes(VectorOperators.ADD);
+                    C[cRowI + k3] += alpha * accSym3.reduceLanes(VectorOperators.ADD);
+                    // --- scalar tail ---
+                    for (int j = Math.max(k3 + 1, limit); j < n; j++) {
+                        for (int local = 0; local < 4; local++) {
+                            int k = kb + local;
+                            if (j > k) {
+                                double akj = A[aOff + k * lda + j];
+                                double bik = alpha * B[bRowI + k];
+                                C[cRowI + j] = Math.fma(bik, akj, C[cRowI + j]);
+                                C[cRowI + k] = Math.fma(alpha * B[bRowI + j], akj, C[cRowI + k]);
+                            }
+                        }
+                    }
+                }
+                // --- tail: remaining k values (n % 4) ---
+                for (int k = kBlockLimit; k < n; k++) {
+                    double bik = alpha * B[bRowI + k];
+                    for (int j = k + 1; j < n; j++) {
+                        double akj = A[aOff + k * lda + j];
+                        C[cRowI + j] = Math.fma(bik, akj, C[cRowI + j]);
+                        C[cRowI + k] = Math.fma(alpha * B[bRowI + j], akj, C[cRowI + k]);
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Right, Lower: C += alpha * B * A,  A is n×n lower-symmetric
+        //
+        // A[j*lda+k] for varying j (fixed k) has strided access — less SIMD
+        // friendly.  Gather/scatter overhead usually outweighs the saving for
+        // moderate n, so we keep the scalar 4-wide unrolled kernel.
+        // =====================================================================
+        static void dsymmRightLower(int m, int n, double alpha,
+                                     double[] A, int aOff, int lda,
+                                     double[] B, int bOff, int ldb,
+                                     double[] C, int cOff, int ldc) {
+            Dsymm.dsymmRightLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
         }
     }
 

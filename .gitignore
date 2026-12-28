@@ -7,5 +7,7 @@ bench/
 docs/
 tmp/
 tools/
+__pycache__/
+*.py[cod]
 target/
 reference/

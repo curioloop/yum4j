@@ -13,7 +13,7 @@ import jdk.incubator.vector.VectorSpecies;
  * y := alpha*A*x + beta*y  or  y := alpha*A^T*x + beta*y  or
  * y := alpha*A^H*x + beta*y
  */
-interface Zgemv {
+public interface Zgemv {
 
     static int BLOCK_SIZE = 64;
     static int THRESHOLD = 32;

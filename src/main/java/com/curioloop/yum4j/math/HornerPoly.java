@@ -1,5 +1,7 @@
 package com.curioloop.yum4j.math;
 
+import static java.lang.Math.fma;
+
 /**
  * Experimental polynomial evaluator with short-case unrolled Horner variants.
  */
@@ -36,7 +38,7 @@ public final class HornerPoly {
     }
 
     public static double evaluateOddPolynomial(double[] coefficients, double x) {
-        return Math.fma(evaluatePolynomial(coefficients, x * x), x, 0.0);
+        return fma(evaluatePolynomial(coefficients, x * x), x, 0.0);
     }
 
     public static double evaluateRational(double[] numerator, double[] denominator, double x) {
@@ -44,71 +46,71 @@ public final class HornerPoly {
     }
 
     private static double poly2(double[] coefficients, double x) {
-        return Math.fma(coefficients[1], x, coefficients[0]);
+        return fma(coefficients[1], x, coefficients[0]);
     }
 
     private static double poly3(double[] coefficients, double x) {
-        return Math.fma(Math.fma(coefficients[2], x, coefficients[1]), x, coefficients[0]);
+        return fma(fma(coefficients[2], x, coefficients[1]), x, coefficients[0]);
     }
 
     private static double poly4(double[] coefficients, double x) {
-        return Math.fma(Math.fma(Math.fma(coefficients[3], x, coefficients[2]), x, coefficients[1]), x, coefficients[0]);
+        return fma(fma(fma(coefficients[3], x, coefficients[2]), x, coefficients[1]), x, coefficients[0]);
     }
 
     private static double poly5(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(coefficients[4], x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(coefficients[3], x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(coefficients[4], x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(coefficients[3], x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double poly6(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(coefficients[4], x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(Math.fma(coefficients[5], x2, coefficients[3]), x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(coefficients[4], x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(fma(coefficients[5], x2, coefficients[3]), x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double poly7(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(Math.fma(coefficients[6], x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(Math.fma(coefficients[5], x2, coefficients[3]), x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(fma(coefficients[6], x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(fma(coefficients[5], x2, coefficients[3]), x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double poly8(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(Math.fma(coefficients[6], x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(Math.fma(Math.fma(coefficients[7], x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(fma(coefficients[6], x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(fma(fma(coefficients[7], x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double poly9(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(Math.fma(Math.fma(coefficients[8], x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(Math.fma(Math.fma(coefficients[7], x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(fma(fma(coefficients[8], x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(fma(fma(coefficients[7], x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double poly10(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(Math.fma(Math.fma(coefficients[8], x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(Math.fma(Math.fma(Math.fma(coefficients[9], x2, coefficients[7]), x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(fma(fma(coefficients[8], x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(fma(fma(fma(coefficients[9], x2, coefficients[7]), x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double poly11(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(Math.fma(Math.fma(Math.fma(coefficients[10], x2, coefficients[8]), x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(Math.fma(Math.fma(Math.fma(coefficients[9], x2, coefficients[7]), x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(fma(fma(fma(coefficients[10], x2, coefficients[8]), x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(fma(fma(fma(coefficients[9], x2, coefficients[7]), x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double poly12(double[] coefficients, double x) {
         double x2 = x * x;
-        double even = Math.fma(Math.fma(Math.fma(Math.fma(Math.fma(coefficients[10], x2, coefficients[8]), x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
-        double odd = Math.fma(Math.fma(Math.fma(Math.fma(Math.fma(coefficients[11], x2, coefficients[9]), x2, coefficients[7]), x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
-        return Math.fma(odd, x, even);
+        double even = fma(fma(fma(fma(fma(coefficients[10], x2, coefficients[8]), x2, coefficients[6]), x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
+        double odd = fma(fma(fma(fma(fma(coefficients[11], x2, coefficients[9]), x2, coefficients[7]), x2, coefficients[5]), x2, coefficients[3]), x2, coefficients[1]);
+        return fma(odd, x, even);
     }
 
     private static double polyGeneric(double[] coefficients, double x, int length) {
@@ -118,7 +120,7 @@ public final class HornerPoly {
 
         double value = coefficients[length - 1];
         for (int index = length - 2; index >= 0; index--) {
-            value = Math.fma(value, x, coefficients[index]);
+            value = fma(value, x, coefficients[index]);
         }
         return value;
     }

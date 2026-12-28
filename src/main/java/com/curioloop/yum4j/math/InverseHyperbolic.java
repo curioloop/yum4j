@@ -23,7 +23,7 @@ package com.curioloop.yum4j.math;
  *       of {@code atanh} at {@code x = +/-1} raise {@link ArithmeticException}.</li>
  * </ul>
  */
-public final class InverseHyperbolic {
+final class InverseHyperbolic {
 
     private static final double EPSILON = Math.ulp(1.0);
     private static final double ROOT_EPSILON = Math.sqrt(EPSILON);

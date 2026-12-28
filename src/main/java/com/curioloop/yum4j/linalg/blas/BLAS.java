@@ -152,7 +152,6 @@ package com.curioloop.yum4j.linalg.blas;
  *   <li>{@link #dgebal}  — balance a general matrix</li>
  *   <li>{@link #dgebak}  — back-transform eigenvectors after dgebal</li>
  *   <li>{@link #dtrevc3} — compute eigenvectors of quasi-triangular matrix</li>
- *   <li>{@link #dtrexc}  — reorder Schur factorization</li>
  *   <li>{@link #dtrsen}  — reorder Schur factorization and compute condition numbers</li>
  *   <li>{@link #dtrsyl}  — solve Sylvester equation A·X ± X·B = C</li>
  *   <li>{@link #dlaln2}  — solve 1×1 or 2×2 linear system with scaling</li>

@@ -2,7 +2,7 @@
 
 > Yet Useful Math for Java.
 
-YUM4J is a high-performance Java toolkit for numerical modeling and scientific computing. It supports derivative-free optimization, unconstrained/bound-constrained optimization, equality/inequality constrained optimization, nonlinear least-squares fitting, root finding, numerical integration, ODE solving, regression, matrix decompositions, FFTs, Kalman/state-space workflows, and probability distribution APIs.
+YUM4J is a high-performance Java toolkit for numerical modeling and scientific computing. It supports derivative-free optimization, unconstrained/bound-constrained optimization, equality/inequality constrained optimization, nonlinear least-squares fitting, root finding, numerical integration, ODE solving, regression, matrix decompositions, FFTs, and probability distribution APIs.
 
 ## Algorithm Selection
 
