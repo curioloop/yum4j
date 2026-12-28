@@ -6,6 +6,7 @@ package com.curioloop.yum4j.linalg.blas.cmplx;
 import com.curioloop.yum4j.linalg.blas.BLAS;
 import com.curioloop.yum4j.linalg.blas.Dgemm;
 import com.curioloop.yum4j.math.ArrayPool;
+import jdk.incubator.vector.DoubleVector;
 /**
  * ZGEMM performs complex matrix-matrix multiplication.
  *
@@ -1254,20 +1255,19 @@ public interface Zgemm {
 
     // ==================== Packed NN / TN (complex) ====================
     //
-    // Mirrors the real DGEMM packing (see Dgemm), adapted to interleaved [re,im]
-    // storage and a 2x2 complex register block. Shares the SAME on/off switch and
-    // packing pool as DGEMM: Dgemm.PACK_POOL (governed by -Dyum4j.gemm.pack). When
+    // Shares the switch and packing pool with DGEMM: Dgemm.PACK_POOL
+    // (governed by -Dyum4j.gemm.pack). When
     // that pool is null, packing is disabled here too and the reference blocked
     // path runs unchanged.
     //
-    // Panels hold complex elements as consecutive [re,im] doubles. Block sizes are
+    // A stays interleaved; B separates real and imaginary parts per row slice. Block sizes are
     // half of DGEMM's (complex elements are 2x wide): a kc*nc or mc*kc panel is
     // 64*64 complex = 8192 doubles, landing on the pool's 8192 bucket.
 
     /** Complex micro-kernel row width (complex elements). */
     int ZMR = 2;
     /** Complex micro-kernel column width (complex elements). */
-    int ZNR = 2;
+    int ZNR = Dgemm.PACK_VECTOR ? 2 * Dgemm.PACK_LANES : 2;
     /** A panel row block (complex rows). */
     int ZMC = BLOCK_M * 2;   // 64
     /** B panel column block (complex cols). */
@@ -1277,7 +1277,7 @@ public interface Zgemm {
 
     // Size gate thresholds (decoupled from the packing block sizes ZMC/ZNC/ZKC).
     //
-    // Tuned via PackedZgemmBenchmark (square NN/TN sweep, JDK 27):
+    // Original scalar crossover via PackedZgemmBenchmark (square NN/TN, JDK 27):
     //   n     NN packed vs blocked     TN packed vs blocked
     //   64    -12% (regression)        -9%
     //   96    -6%                      -12%
@@ -1300,9 +1300,8 @@ public interface Zgemm {
     }
 
     /**
-     * Packs B(pc:pc+kc, jc:jc+nc) into Bpack as interleaved complex, NR-wide column
-     * slivers, k-major: complex element (l, j=jp*NR+jr) at doubles index
-     * {@code 2*(jp*(kc*NR) + l*NR + jr)}. Tail columns are zero-filled.
+     * Store each slice as ZNR real values followed by ZNR imaginary values
+     * so no complex shuffles are needed in the reduction loop.
      */
     static void packBz(double[] B, int bOff, int ldb,
                        int pc, int kc, int jc, int nc, double[] Bpack) {
@@ -1312,13 +1311,13 @@ public interface Zgemm {
             for (int l = 0; l < kc; l++) {
                 int bRow = (bOff + (pc + l) * ldb + (jc + j0)) * 2;
                 for (int jr = 0; jr < cols; jr++) {
-                    Bpack[idx++] = B[bRow + jr * 2];
-                    Bpack[idx++] = B[bRow + jr * 2 + 1];
+                    Bpack[idx + jr] = B[bRow + jr * 2];
+                    Bpack[idx + ZNR + jr] = B[bRow + jr * 2 + 1];
                 }
                 for (int jr = cols; jr < ZNR; jr++) {
-                    Bpack[idx++] = 0.0;
-                    Bpack[idx++] = 0.0;
+                    Bpack[idx + jr] = Bpack[idx + ZNR + jr] = 0.0;
                 }
+                idx += 2 * ZNR;
             }
         }
     }
@@ -1374,9 +1373,8 @@ public interface Zgemm {
     }
 
     /**
-     * 2x2 complex packed micro-kernel: C(block) += alpha * (Apanel · Bpanel),
-     * accumulated over kc. Both operands read sequentially from interleaved packed
-     * buffers. alpha applied once at write-back; only the mrEff×nrEff valid tile is
+     * Complex packed micro-kernel: C(block) += alpha * (Apanel · Bpanel),
+     * accumulated over kc. Alpha applied once at write-back; only the mrEff×nrEff valid tile is
      * written (padded lanes carry zeros).
      */
     static void microKernelZPacked(int kc, double alphaRe, double alphaIm,
@@ -1384,14 +1382,67 @@ public interface Zgemm {
                                    double[] Bpack, int bpOff,
                                    double[] C, int cOff, int ldc,
                                    int mrEff, int nrEff) {
+        if (Dgemm.PACK_VECTOR && mrEff == ZMR && nrEff == ZNR) {
+            packedVector(kc, alphaRe, alphaIm, Apack, apOff, Bpack, bpOff, C, cOff, ldc);
+            return;
+        }
+        for (int j = 0; j < nrEff; j += 2) {
+            packedScalar(kc, alphaRe, alphaIm, Apack, apOff, Bpack, bpOff + j,
+                    C, cOff + j, ldc, mrEff, Math.min(2, nrEff - j));
+        }
+    }
+
+    private static void packedVector(int k, double ar, double ai, double[] a, int ap,
+                                     double[] b, int bp, double[] c, int cp, int ldc) {
+        var species = DoubleVector.SPECIES_PREFERRED;
+        int vl = species.length();
+        var zero = DoubleVector.zero(species);
+        DoubleVector r00 = zero, i00 = zero, r01 = zero, i01 = zero;
+        DoubleVector r10 = zero, i10 = zero, r11 = zero, i11 = zero;
+        for (int p = 0; p < k; p++, ap += 2 * ZMR, bp += 2 * ZNR) {
+            var br0 = DoubleVector.fromArray(species, b, bp);
+            var br1 = DoubleVector.fromArray(species, b, bp + vl);
+            var bi0 = DoubleVector.fromArray(species, b, bp + ZNR);
+            var bi1 = DoubleVector.fromArray(species, b, bp + ZNR + vl);
+            var ar0 = DoubleVector.broadcast(species, a[ap]);
+            var ai0 = DoubleVector.broadcast(species, a[ap + 1]);
+            var ar1 = DoubleVector.broadcast(species, a[ap + 2]);
+            var ai1 = DoubleVector.broadcast(species, a[ap + 3]);
+            r00 = ar0.fma(br0, ai0.neg().fma(bi0, r00));
+            i00 = ar0.fma(bi0, ai0.fma(br0, i00));
+            r01 = ar0.fma(br1, ai0.neg().fma(bi1, r01));
+            i01 = ar0.fma(bi1, ai0.fma(br1, i01));
+            r10 = ar1.fma(br0, ai1.neg().fma(bi0, r10));
+            i10 = ar1.fma(bi0, ai1.fma(br0, i10));
+            r11 = ar1.fma(br1, ai1.neg().fma(bi1, r11));
+            i11 = ar1.fma(bi1, ai1.fma(br1, i11));
+        }
+        addComplex(c, 2 * cp, ar, ai, r00, i00);
+        addComplex(c, 2 * (cp + vl), ar, ai, r01, i01);
+        addComplex(c, 2 * (cp + ldc), ar, ai, r10, i10);
+        addComplex(c, 2 * (cp + ldc + vl), ar, ai, r11, i11);
+    }
+
+    private static void addComplex(double[] c, int off, double ar, double ai, DoubleVector re, DoubleVector im) {
+        for (int j = 0; j < Dgemm.PACK_LANES; j++) {
+            double r = re.lane(j), i = im.lane(j);
+            c[off + 2 * j] += ar * r - ai * i;
+            c[off + 2 * j + 1] += ar * i + ai * r;
+        }
+    }
+
+
+    private static void packedScalar(int kc, double alphaRe, double alphaIm,
+                                     double[] Apack, int apOff, double[] Bpack, int bpOff,
+                                     double[] C, int cOff, int ldc, int mrEff, int nrEff) {
         double c00r = 0, c00i = 0, c01r = 0, c01i = 0;
         double c10r = 0, c10i = 0, c11r = 0, c11i = 0;
         int ap = apOff, bp = bpOff;
         for (int l = 0; l < kc; l++) {
             double a0r = Apack[ap], a0i = Apack[ap + 1];
             double a1r = Apack[ap + 2], a1i = Apack[ap + 3];
-            double b0r = Bpack[bp], b0i = Bpack[bp + 1];
-            double b1r = Bpack[bp + 2], b1i = Bpack[bp + 3];
+            double b0r = Bpack[bp], b0i = Bpack[bp + ZNR];
+            double b1r = Bpack[bp + 1], b1i = Bpack[bp + ZNR + 1];
             c00r = Math.fma(a0r, b0r, Math.fma(-a0i, b0i, c00r));
             c00i = Math.fma(a0r, b0i, Math.fma(a0i, b0r, c00i));
             c01r = Math.fma(a0r, b1r, Math.fma(-a0i, b1i, c01r));

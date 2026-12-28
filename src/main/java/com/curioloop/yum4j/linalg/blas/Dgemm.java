@@ -4,6 +4,7 @@
 package com.curioloop.yum4j.linalg.blas;
 
 import com.curioloop.yum4j.math.ArrayPool;
+import jdk.incubator.vector.DoubleVector;
 
 /**
  * DGEMM performs matrix-matrix multiplication.
@@ -188,6 +189,8 @@ public interface Dgemm {
         int maxBlock = Math.max(BLOCK_M, Math.max(BLOCK_N, BLOCK_K));
         if ((m < maxBlock && n < maxBlock && k < maxBlock) || preferThinKDirect(m, n, k)) {
             dgemmNTDirect(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+        } else if (PACK_POOL != null && PACK_VECTOR && m >= MC && n >= NC && k >= KC) {
+            packed(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc, PACK_POOL, false, true);
         } else {
             dgemmNTBlocked(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
         }
@@ -205,6 +208,8 @@ public interface Dgemm {
         int maxBlock = Math.max(BLOCK_M, Math.max(BLOCK_N, BLOCK_K));
         if (m < maxBlock && n < maxBlock && k < maxBlock) {
             dgemmTTDirect(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+        } else if (PACK_POOL != null && PACK_VECTOR && m >= MC && n >= NC && k >= KC) {
+            packed(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc, PACK_POOL, true, true);
         } else {
             dgemmTTBlocked(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
         }
@@ -1428,17 +1433,19 @@ public interface Dgemm {
     // ==================== Packed NN (A*B) Implementation ====================
     //
     // Optional GotoBLAS/BLIS-style packing for the NN path. A's mc×kc panel and
-    // B's kc×nc panel are copied into contiguous buffers so the 4×4 micro-kernel
+    // B's kc×nc panel are copied into contiguous buffers so the MR×NR micro-kernel
     // reads both operands sequentially, cutting cache/TLB misses on large matrices.
     //
     // The optimization is gated on a DGEMM-owned ArrayPool (PACK_POOL). When the
     // switch yum4j.gemm.pack=false, PACK_POOL is null and this path is never taken
     // (the reference dgemmNNBlocked path runs, bit-for-bit unchanged).
 
-    /** Micro-kernel row width (registers). */
+    int PACK_LANES = DoubleVector.SPECIES_PREFERRED.length();
+    boolean PACK_VECTOR = Gate.ENABLED && PACK_LANES > 1 && BLOCK_N % PACK_LANES == 0;
+
+    /** Four rows and two vectors per row keep eight independent FMA chains. */
     int MR = 4;
-    /** Micro-kernel column width (registers). */
-    int NR = 4;
+    int NR = PACK_VECTOR ? 2 * PACK_LANES : 4;
     /** A panel row block (Apack rows). */
     int MC = BLOCK_M * 2;   // 128
     /** B panel column block (Bpack cols). */
@@ -1446,7 +1453,7 @@ public interface Dgemm {
     /** Contraction block (Apack cols / Bpack rows). */
     int KC = BLOCK_K;       // 128
 
-    /** Size gate: pack only when every dimension reaches these thresholds. */
+    /** Default size thresholds for packing. */
     int PACK_MIN_M = MC;
     int PACK_MIN_N = NC;
     int PACK_MIN_K = BLOCK_K;
@@ -1475,7 +1482,11 @@ public interface Dgemm {
 
     /** Size gate predicate: whether the matrix is large enough to benefit from packing. */
     static boolean sizeGatePass(int m, int n, int k) {
-        return m >= PACK_MIN_M && n >= PACK_MIN_N && k >= PACK_MIN_K;
+        if (k < PACK_MIN_K) return false;
+        if (m >= PACK_MIN_M && n >= PACK_MIN_N) return true;
+        // Long rectangular products amortize packing even with only half a panel.
+        return m >= BLOCK_M && n >= BLOCK_N
+                && (m >= 8 * MC || n >= 8 * NC || k >= 8 * KC);
     }
 
     /**
@@ -1507,15 +1518,21 @@ public interface Dgemm {
      */
     static void packA(double[] A, int aOff, int lda,
                       int ic, int mc, int pc, int kc, double[] Apack) {
+        packRows(A, aOff, lda, ic, mc, pc, kc, MR, Apack);
+    }
+
+    // A and transposed B gather the same row slices, at MR and NR respectively.
+    private static void packRows(double[] A, int aOff, int lda, int ic, int mc,
+                                 int pc, int kc, int width, double[] Apack) {
         int idx = 0;
-        for (int i0 = 0; i0 < mc; i0 += MR) {
-            int rows = Math.min(MR, mc - i0);
+        for (int i0 = 0; i0 < mc; i0 += width) {
+            int rows = Math.min(width, mc - i0);
             for (int l = 0; l < kc; l++) {
                 int col = pc + l;
                 for (int ir = 0; ir < rows; ir++) {
                     Apack[idx++] = A[aOff + (ic + i0 + ir) * lda + col];
                 }
-                for (int ir = rows; ir < MR; ir++) {
+                for (int ir = rows; ir < width; ir++) {
                     Apack[idx++] = 0.0;
                 }
             }
@@ -1523,7 +1540,7 @@ public interface Dgemm {
     }
 
     /**
-     * 4×4 packed micro-kernel: C(block) += alpha * (Apanel · Bpanel), accumulated
+     * MR×NR packed micro-kernel: C(block) += alpha * (Apanel · Bpanel), accumulated
      * over the full kc of the packed panels. Both operands are read sequentially.
      * alpha is applied once at write-back. Only the valid mrEff×nrEff sub-tile is
      * written back (padded lanes carry zeros and are skipped).
@@ -1533,6 +1550,20 @@ public interface Dgemm {
                                     double[] Bpack, int bpOff,
                                     double[] C, int cOff, int ldc,
                                     int mrEff, int nrEff) {
+        if (PACK_VECTOR && mrEff == MR && nrEff == NR) {
+            packedVector(kc, alpha, Apack, apOff, Bpack, bpOff, C, cOff, ldc);
+            return;
+        }
+        // Split wide edges into four-column slices, retaining the packed B stride.
+        for (int j = 0; j < nrEff; j += 4) {
+            packedScalar4x4(kc, alpha, Apack, apOff, Bpack, bpOff + j,
+                    C, cOff + j, ldc, mrEff, Math.min(4, nrEff - j));
+        }
+    }
+
+    private static void packedScalar4x4(int kc, double alpha,
+                                        double[] Apack, int apOff, double[] Bpack, int bpOff,
+                                        double[] C, int cOff, int ldc, int mrEff, int nrEff) {
         double c00 = 0, c01 = 0, c02 = 0, c03 = 0;
         double c10 = 0, c11 = 0, c12 = 0, c13 = 0;
         double c20 = 0, c21 = 0, c22 = 0, c23 = 0;
@@ -1574,6 +1605,37 @@ public interface Dgemm {
         if (nrEff > 3) C[off + 3] += alpha * c3;
     }
 
+    private static void packedVector(int k, double alpha, double[] a, int ap, double[] b, int bp,
+                                     double[] c, int cp, int ldc) {
+        var species = DoubleVector.SPECIES_PREFERRED;
+        DoubleVector zero = DoubleVector.zero(species);
+        DoubleVector c00 = zero, c01 = zero, c10 = zero, c11 = zero;
+        DoubleVector c20 = zero, c21 = zero, c30 = zero, c31 = zero;
+        for (int i = 0; i < k; i++, ap += MR, bp += NR) {
+            var b0 = DoubleVector.fromArray(species, b, bp);
+            var b1 = DoubleVector.fromArray(species, b, bp + PACK_LANES);
+            var a0 = DoubleVector.broadcast(species, a[ap]);
+            var a1 = DoubleVector.broadcast(species, a[ap + 1]);
+            var a2 = DoubleVector.broadcast(species, a[ap + 2]);
+            var a3 = DoubleVector.broadcast(species, a[ap + 3]);
+            c00 = a0.fma(b0, c00); c01 = a0.fma(b1, c01);
+            c10 = a1.fma(b0, c10); c11 = a1.fma(b1, c11);
+            c20 = a2.fma(b0, c20); c21 = a2.fma(b1, c21);
+            c30 = a3.fma(b0, c30); c31 = a3.fma(b1, c31);
+        }
+        addPackedRow(c, cp, alpha, c00, c01);
+        addPackedRow(c, cp + ldc, alpha, c10, c11);
+        addPackedRow(c, cp + 2 * ldc, alpha, c20, c21);
+        addPackedRow(c, cp + 3 * ldc, alpha, c30, c31);
+    }
+
+    private static void addPackedRow(double[] c, int off, double alpha, DoubleVector lo, DoubleVector hi) {
+        var species = DoubleVector.SPECIES_PREFERRED;
+        DoubleVector.fromArray(species, c, off).add(lo.mul(alpha)).intoArray(c, off);
+        int high = off + PACK_LANES;
+        DoubleVector.fromArray(species, c, high).add(hi.mul(alpha)).intoArray(c, high);
+    }
+
     /**
      * Macro-kernel: sweeps the packed mc×nc block in MR×NR micro-tiles, dispatching
      * each to {@link #microKernelNNPacked}. Panel offsets index into the k-major
@@ -1610,6 +1672,13 @@ public interface Dgemm {
                               double[] B, int bOff, int ldb,
                               double[] C, int cOff, int ldc,
                               ArrayPool.OfDouble pool) {
+        packed(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc, pool, false, false);
+    }
+
+    private static void packed(int m, int n, int k, double alpha,
+                               double[] A, int aOff, int lda, double[] B, int bOff, int ldb,
+                               double[] C, int cOff, int ldc, ArrayPool.OfDouble pool,
+                               boolean transA, boolean transB) {
         double[] Apack = pool.acquire(MC * KC);
         double[] Bpack = pool.acquire(KC * NC);
         try {
@@ -1617,10 +1686,12 @@ public interface Dgemm {
                 int ncEff = Math.min(NC, n - jc);
                 for (int pc = 0; pc < k; pc += KC) {
                     int kcEff = Math.min(KC, k - pc);
-                    packB(B, bOff, ldb, pc, kcEff, jc, ncEff, Bpack);
+                    if (transB) packRows(B, bOff, ldb, jc, ncEff, pc, kcEff, NR, Bpack);
+                    else packB(B, bOff, ldb, pc, kcEff, jc, ncEff, Bpack);
                     for (int ic = 0; ic < m; ic += MC) {
                         int mcEff = Math.min(MC, m - ic);
-                        packA(A, aOff, lda, ic, mcEff, pc, kcEff, Apack);
+                        if (transA) packATN(A, aOff, lda, ic, mcEff, pc, kcEff, Apack);
+                        else packA(A, aOff, lda, ic, mcEff, pc, kcEff, Apack);
                         macroKernelNNPacked(mcEff, ncEff, kcEff, alpha,
                                 Apack, Bpack, C, cOff + ic * ldc + jc, ldc);
                     }
@@ -1677,26 +1748,7 @@ public interface Dgemm {
                               double[] B, int bOff, int ldb,
                               double[] C, int cOff, int ldc,
                               ArrayPool.OfDouble pool) {
-        double[] Apack = pool.acquire(MC * KC);
-        double[] Bpack = pool.acquire(KC * NC);
-        try {
-            for (int jc = 0; jc < n; jc += NC) {
-                int ncEff = Math.min(NC, n - jc);
-                for (int pc = 0; pc < k; pc += KC) {
-                    int kcEff = Math.min(KC, k - pc);
-                    packB(B, bOff, ldb, pc, kcEff, jc, ncEff, Bpack);
-                    for (int ic = 0; ic < m; ic += MC) {
-                        int mcEff = Math.min(MC, m - ic);
-                        packATN(A, aOff, lda, ic, mcEff, pc, kcEff, Apack);
-                        macroKernelNNPacked(mcEff, ncEff, kcEff, alpha,
-                                Apack, Bpack, C, cOff + ic * ldc + jc, ldc);
-                    }
-                }
-            }
-        } finally {
-            pool.release(Bpack);
-            pool.release(Apack);
-        }
+        packed(m, n, k, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc, pool, true, false);
     }
 
 }

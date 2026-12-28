@@ -3,6 +3,8 @@
  */
 package com.curioloop.yum4j.linalg.blas;
 
+import jdk.incubator.vector.DoubleVector;
+
 import static java.lang.Math.abs;
 import static java.lang.Math.sqrt;
 
@@ -96,6 +98,17 @@ interface Drot {
     private static void drotContiguous(int n, double[] x, int xOff,
                                        double[] y, int yOff, double c, double s) {
         int k = 0;
+        if (n >= 64 && (x != y || Math.abs(xOff - yOff) >= n) && SIMD.supportDaxpy()) {
+            var species = Gate.SPECIES;
+            var cosine = DoubleVector.broadcast(species, c);
+            int limit = species.loopBound(n);
+            for (; k < limit; k += Gate.LANES) {
+                var vx = DoubleVector.fromArray(species, x, xOff + k);
+                var vy = DoubleVector.fromArray(species, y, yOff + k);
+                cosine.fma(vx, vy.mul(s)).intoArray(x, xOff + k);
+                cosine.fma(vy, vx.mul(-s)).intoArray(y, yOff + k);
+            }
+        }
         for (; k + 3 < n; k += 4) {
             int i0 = xOff + k;
             int j0 = yOff + k;

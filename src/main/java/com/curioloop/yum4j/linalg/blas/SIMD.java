@@ -8,9 +8,7 @@ import jdk.incubator.vector.VectorSpecies;
 
 final class SIMD {
 
-    private static final String SIMD_PROPERTY = "yum4j.vector";
-    private static final boolean SIMD_ENABLED =
-        !"false".equalsIgnoreCase(System.getProperty(SIMD_PROPERTY, "true"));
+    private static final boolean SIMD_ENABLED = Gate.ENABLED;
 
     private static final boolean DAXPY_SUPPORTED_AT_INIT = detectDaxpy();
     private static final boolean DSCAL_SUPPORTED_AT_INIT = detectDscal();
@@ -163,6 +161,7 @@ final class SIMD {
 
 final class Gate {
 
+    static final boolean ENABLED = !"false".equalsIgnoreCase(System.getProperty("yum4j.vector", "true"));
     static final VectorSpecies<Double> SPECIES = preferredSpecies256Cap();
     static final int LANES = SPECIES.length();
 

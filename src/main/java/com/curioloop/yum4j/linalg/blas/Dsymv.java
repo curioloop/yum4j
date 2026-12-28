@@ -303,7 +303,8 @@ final class DsymvSIMD {
             return false;
         }
 
-        upperContiguousY(n, alpha, A, aOff, lda, x, xOff, y, yOff);
+        if (n >= 128 && x != y) paired(true, n, alpha, A, aOff, lda, x, xOff, y, yOff);
+        else upperContiguousY(n, alpha, A, aOff, lda, x, xOff, y, yOff);
         return true;
     }
 
@@ -315,8 +316,63 @@ final class DsymvSIMD {
             return false;
         }
 
-        lowerContiguousY(n, alpha, A, aOff, lda, x, xOff, y, yOff);
+        if (n >= 128 && x != y) paired(false, n, alpha, A, aOff, lda, x, xOff, y, yOff);
+        else lowerContiguousY(n, alpha, A, aOff, lda, x, xOff, y, yOff);
         return true;
+    }
+
+    private static void paired(boolean upper, int n, double alpha, double[] a, int off, int lda,
+                               double[] x, int xo, double[] y, int yo) {
+        int i = 0;
+        for (; i + 1 < n; i += 2) {
+            int row = off + i * lda, next = row + lda;
+            double x0 = x[xo + i], x1 = x[xo + i + 1];
+            double t0 = alpha * x0, t1 = alpha * x1;
+            var v0 = DoubleVector.broadcast(SPECIES, t0);
+            var v1 = DoubleVector.broadcast(SPECIES, t1);
+            var s0 = DoubleVector.zero(SPECIES);
+            var s1 = DoubleVector.zero(SPECIES);
+            int j = upper ? i + 2 : 0, end = upper ? n : i;
+            int limit = j + SPECIES.loopBound(end - j);
+            for (; j < limit; j += LANES) {
+                var a0 = DoubleVector.fromArray(SPECIES, a, row + j);
+                var a1 = DoubleVector.fromArray(SPECIES, a, next + j);
+                var xx = DoubleVector.fromArray(SPECIES, x, xo + j);
+                var yy = DoubleVector.fromArray(SPECIES, y, yo + j);
+                s0 = a0.fma(xx, s0);
+                s1 = a1.fma(xx, s1);
+                v1.fma(a1, v0.fma(a0, yy)).intoArray(y, yo + j);
+            }
+            double d0 = s0.reduceLanes(VectorOperators.ADD);
+            double d1 = s1.reduceLanes(VectorOperators.ADD);
+            for (; j < end; j++) {
+                d0 = Math.fma(a[row + j], x[xo + j], d0);
+                d1 = Math.fma(a[next + j], x[xo + j], d1);
+                y[yo + j] = Math.fma(t1, a[next + j], Math.fma(t0, a[row + j], y[yo + j]));
+            }
+            // The 2x2 diagonal block is outside the shared row range.
+            double cross = upper ? a[row + i + 1] : a[next + i];
+            if (upper) {
+                d0 = Math.fma(x1, cross, d0);
+                y[yo + i + 1] = Math.fma(t0, cross, y[yo + i + 1]);
+            } else {
+                d1 = Math.fma(x0, cross, d1);
+            }
+            d0 = Math.fma(x0, a[row + i], d0);
+            d1 = Math.fma(x1, a[next + i + 1], d1);
+            y[yo + i] = Math.fma(alpha, d0, y[yo + i]);
+            if (!upper) y[yo + i] = Math.fma(t1, cross, y[yo + i]);
+            y[yo + i + 1] = Math.fma(alpha, d1, y[yo + i + 1]);
+        }
+        if (i < n) {
+            if (upper) upperContiguousY(1, alpha, a, off + i * lda + i, lda, x, xo + i, y, yo + i);
+            else {
+                int row = off + i * lda;
+                double sum = Ddot.ddotContiguous(a, row, x, xo, n);
+                Daxpy.daxpy(i, alpha * x[xo + i], a, row, 1, y, yo, 1);
+                y[yo + i] = Math.fma(alpha, sum, y[yo + i]);
+            }
+        }
     }
 
     private static void upperContiguousY(int n, double alpha,

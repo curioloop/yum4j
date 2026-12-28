@@ -305,7 +305,37 @@ final class DgemvSIMD {
         }
 
         int limit = SPECIES.loopBound(n);
-        for (int i = 0; i < m; i++) {
+        int i = 0;
+        for (; i + 1 < m; i += 2) {
+            int row = aOff + i * lda, next = row + lda;
+            var zero = DoubleVector.zero(SPECIES);
+            DoubleVector a0 = zero, a1 = zero, b0 = zero, b1 = zero;
+            int j = 0;
+            for (; j + 2 * LANES <= limit; j += 2 * LANES) {
+                var x0 = DoubleVector.fromArray(SPECIES, x, xOff + j);
+                var x1 = DoubleVector.fromArray(SPECIES, x, xOff + j + LANES);
+                a0 = DoubleVector.fromArray(SPECIES, A, row + j).fma(x0, a0);
+                a1 = DoubleVector.fromArray(SPECIES, A, row + j + LANES).fma(x1, a1);
+                b0 = DoubleVector.fromArray(SPECIES, A, next + j).fma(x0, b0);
+                b1 = DoubleVector.fromArray(SPECIES, A, next + j + LANES).fma(x1, b1);
+            }
+            if (j < limit) {
+                var x0 = DoubleVector.fromArray(SPECIES, x, xOff + j);
+                a0 = DoubleVector.fromArray(SPECIES, A, row + j).fma(x0, a0);
+                b0 = DoubleVector.fromArray(SPECIES, A, next + j).fma(x0, b0);
+                j += LANES;
+            }
+            double sa = a0.add(a1).reduceLanes(VectorOperators.ADD);
+            double sb = b0.add(b1).reduceLanes(VectorOperators.ADD);
+            for (; j < n; j++) {
+                sa = Math.fma(A[row + j], x[xOff + j], sa);
+                sb = Math.fma(A[next + j], x[xOff + j], sb);
+            }
+            int yi = yOff + i * incy;
+            y[yi] = Math.fma(alpha, sa, y[yi]);
+            y[yi + incy] = Math.fma(alpha, sb, y[yi + incy]);
+        }
+        for (; i < m; i++) {
             int rowOff = aOff + i * lda;
             DoubleVector acc0 = DoubleVector.zero(SPECIES);
             DoubleVector acc1 = DoubleVector.zero(SPECIES);

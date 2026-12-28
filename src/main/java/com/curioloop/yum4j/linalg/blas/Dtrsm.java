@@ -120,6 +120,9 @@ public interface Dtrsm {
 
             // Subtract known contributions from rows below
             int k = i + 1;
+            if (n >= 128 && isSIMDRowUpdateCandidate(n)) {
+                k = updateFourRows(k, m, n, A, aRow, B, bOff, ldb, bRow);
+            }
             for (; k + 1 < m; k += 2) {
                 double aik0 = -A[aRow + k];
                 double aik1 = -A[aRow + k + 1];
@@ -263,6 +266,37 @@ public interface Dtrsm {
                 Dscal.dscal(n, 1.0 / A[aOff + i * lda + i], B, bRow, 1);
             }
         }
+    }
+
+    private static int updateFourRows(int k, int end, int n, double[] a, int row,
+                                      double[] b, int off, int ldb, int dest) {
+        var species = Gate.SPECIES;
+        int limit = species.loopBound(n);
+        for (; k + 3 < end; k += 4) {
+            double a0 = -a[row + k], a1 = -a[row + k + 1];
+            double a2 = -a[row + k + 2], a3 = -a[row + k + 3];
+            // The pair kernel skips zero coefficients and applies each pair in reverse order.
+            if (a0 == 0 || a1 == 0 || a2 == 0 || a3 == 0) break;
+            var v0 = DoubleVector.broadcast(species, a0);
+            var v1 = DoubleVector.broadcast(species, a1);
+            var v2 = DoubleVector.broadcast(species, a2);
+            var v3 = DoubleVector.broadcast(species, a3);
+            int src = off + k * ldb, j = 0;
+            for (; j < limit; j += Gate.LANES) {
+                var y = DoubleVector.fromArray(species, b, dest + j);
+                y = v1.fma(DoubleVector.fromArray(species, b, src + ldb + j), y);
+                y = v0.fma(DoubleVector.fromArray(species, b, src + j), y);
+                y = v3.fma(DoubleVector.fromArray(species, b, src + 3 * ldb + j), y);
+                v2.fma(DoubleVector.fromArray(species, b, src + 2 * ldb + j), y).intoArray(b, dest + j);
+            }
+            for (; j < n; j++) {
+                double y = Math.fma(a1, b[src + ldb + j], b[dest + j]);
+                y = Math.fma(a0, b[src + j], y);
+                y = Math.fma(a3, b[src + 3 * ldb + j], y);
+                b[dest + j] = Math.fma(a2, b[src + 2 * ldb + j], y);
+            }
+        }
+        return k;
     }
 
     static void dtrsmRowUpdate1(int n,

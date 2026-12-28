@@ -73,7 +73,9 @@ public interface Dtrmm {
         // Dispatch to specialized implementation
         if (leftSide) {
             // B := alpha * A * B (A is m x m)
-            if (upper && !transA) {
+            if (!transA && m >= 4 && n >= Daxpy.SIMD_MIN_N && SIMD.supportDaxpy()) {
+                leftNoTransRows(m, n, alpha, A, aOff, lda, B, bOff, ldb, upper, unitDiag);
+            } else if (upper && !transA) {
                 dtrmmLeftUpperNN(m, n, alpha, A, aOff, lda, B, bOff, ldb, unitDiag);
             } else if (!upper && !transA) {
                 dtrmmLeftLowerNN(m, n, alpha, A, aOff, lda, B, bOff, ldb, unitDiag);
@@ -97,6 +99,22 @@ public interface Dtrmm {
     }
 
     // ==================== Left Side: B := alpha * A * B ====================
+
+    private static void leftNoTransRows(int m, int n, double alpha, double[] a, int aOff, int lda,
+                                        double[] b, int bOff, int ldb, boolean upper, boolean unitDiag) {
+        // Scatter each original pivot row before applying its diagonal in place.
+        for (int step = 0; step < m; step++) {
+            int k = upper ? step : m - 1 - step;
+            int pivot = bOff + k * ldb;
+            int end = upper ? k : m;
+            for (int i = upper ? 0 : k + 1; i < end; i++) {
+                double aik = alpha * a[aOff + i * lda + k];
+                Daxpy.daxpy(n, aik, b, pivot, 1, b, bOff + i * ldb, 1);
+            }
+            double diag = unitDiag ? alpha : alpha * a[aOff + k * lda + k];
+            for (int j = 0; j < n; j++) b[pivot + j] *= diag;
+        }
+    }
 
     /**
      * Left Upper NoTranspose: B := alpha * A * B

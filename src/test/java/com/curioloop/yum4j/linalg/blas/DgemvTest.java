@@ -144,6 +144,7 @@ class DgemvTest {
         verifyNoTransParity(random, 65, 32, 64, 1);
         verifyNoTransParity(random, 96, 48, 256, 256);
         verifyNoTransParity(random, 129, 64, 256, 256);
+        verifyNoTransParity(random, 131, 259, 267, 3);
     }
 
     @Test

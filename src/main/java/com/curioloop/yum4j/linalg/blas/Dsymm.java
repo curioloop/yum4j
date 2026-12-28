@@ -61,6 +61,10 @@ interface Dsymm {
         boolean upper = (uplo == BLAS.Uplo.Upper);
         boolean useSIMD = n >= SIMD_MIN_DIM && SIMD.supportDsymm();
         if (side == BLAS.Side.Left) {
+            if (Dgemm.PACK_POOL != null && Dgemm.PACK_VECTOR && m >= Dgemm.MC && n >= Dgemm.NC) {
+                packedLeft(upper, m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
+                return;
+            }
             if (upper) {
                 if (useSIMD) DsymmSIMD.dsymmLeftUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
                 else        dsymmLeftUpper(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
@@ -76,6 +80,48 @@ interface Dsymm {
                 if (useSIMD) DsymmSIMD.dsymmRightLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
                 else        dsymmRightLower(m, n, alpha, A, aOff, lda, B, bOff, ldb, C, cOff, ldc);
             }
+        }
+    }
+
+    private static void packedLeft(boolean upper, int m, int n, double alpha,
+                                   double[] a, int aOff, int lda, double[] b, int bOff, int ldb,
+                                   double[] c, int cOff, int ldc) {
+        var pool = Dgemm.PACK_POOL;
+        double[] ap = pool.acquire(Dgemm.MC * Dgemm.KC);
+        double[] bp = pool.acquire(Dgemm.KC * Dgemm.NC);
+        try {
+            for (int i = 0; i < m; i += Dgemm.MC) {
+                int rows = Math.min(m - i, Dgemm.MC);
+                for (int k = 0; k < m; k += Dgemm.KC) {
+                    int depth = Math.min(m - k, Dgemm.KC);
+                    // Pack the indicated triangle once for all column panels.
+                    if (i < k + depth && k < i + rows) {
+                        int dst = 0;
+                        for (int r = 0; r < rows; r += Dgemm.MR) {
+                            for (int p = 0; p < depth; p++) {
+                                for (int t = 0; t < Dgemm.MR; t++) {
+                                    int x = i + r + t, y = k + p;
+                                    ap[dst++] = x >= i + rows ? 0 : a[aOff + ((x <= y) == upper
+                                            ? x * lda + y : y * lda + x)];
+                                }
+                            }
+                        }
+                    } else if ((i < k) == upper) {
+                        Dgemm.packA(a, aOff, lda, i, rows, k, depth, ap);
+                    } else {
+                        Dgemm.packATN(a, aOff, lda, i, rows, k, depth, ap);
+                    }
+                    for (int j = 0; j < n; j += Dgemm.NC) {
+                        int cols = Math.min(n - j, Dgemm.NC);
+                        Dgemm.packB(b, bOff, ldb, k, depth, j, cols, bp);
+                        Dgemm.macroKernelNNPacked(rows, cols, depth, alpha, ap, bp,
+                                c, cOff + i * ldc + j, ldc);
+                    }
+                }
+            }
+        } finally {
+            pool.release(bp);
+            pool.release(ap);
         }
     }
 

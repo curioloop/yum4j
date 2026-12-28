@@ -74,61 +74,37 @@ interface Dsyr2k {
                                  double[] A, int aOff, int lda,
                                  double[] B, int bOff, int ldb,
                                  double[] C, int cOff, int ldc, boolean upper) {
-        if (upper) {
-            for (int i = 0; i < n; i++) {
-                int aiOff = aOff + i * lda;
-                int biOff = bOff + i * ldb;
-                int ciOff = cOff + i * ldc;
-                for (int j = i; j < n; j++) {
-                    int ajOff = aOff + j * lda;
-                    int bjOff = bOff + j * ldb;
-                    double sum1 = 0.0;
-                    double sum2 = 0.0;
-                    int l = 0;
-                    for (; l + 3 < k; l += 4) {
-                        sum1 = Math.fma(A[aiOff + l], B[bjOff + l], sum1);
-                        sum1 = Math.fma(A[aiOff + l + 1], B[bjOff + l + 1], sum1);
-                        sum1 = Math.fma(A[aiOff + l + 2], B[bjOff + l + 2], sum1);
-                        sum1 = Math.fma(A[aiOff + l + 3], B[bjOff + l + 3], sum1);
-                        sum2 = Math.fma(B[biOff + l], A[ajOff + l], sum2);
-                        sum2 = Math.fma(B[biOff + l + 1], A[ajOff + l + 1], sum2);
-                        sum2 = Math.fma(B[biOff + l + 2], A[ajOff + l + 2], sum2);
-                        sum2 = Math.fma(B[biOff + l + 3], A[ajOff + l + 3], sum2);
-                    }
-                    for (; l < k; l++) {
-                        sum1 = Math.fma(A[aiOff + l], B[bjOff + l], sum1);
-                        sum2 = Math.fma(B[biOff + l], A[ajOff + l], sum2);
-                    }
-                    C[ciOff + j] += alpha * (sum1 + sum2);
+        for (int i = 0; i < n; i++) {
+            int ai = aOff + i * lda, bi = bOff + i * ldb, ci = cOff + i * ldc;
+            int j = upper ? i : 0, end = upper ? n : i + 1;
+            for (; j + 3 < end; j += 4) {
+                int aj = aOff + j * lda, bj = bOff + j * ldb;
+                double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                double t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+                for (int p = 0; p < k; p++) {
+                    double x = A[ai + p], y = B[bi + p];
+                    s0 = Math.fma(x, B[bj + p], s0);
+                    s1 = Math.fma(x, B[bj + ldb + p], s1);
+                    s2 = Math.fma(x, B[bj + 2 * ldb + p], s2);
+                    s3 = Math.fma(x, B[bj + 3 * ldb + p], s3);
+                    t0 = Math.fma(y, A[aj + p], t0);
+                    t1 = Math.fma(y, A[aj + lda + p], t1);
+                    t2 = Math.fma(y, A[aj + 2 * lda + p], t2);
+                    t3 = Math.fma(y, A[aj + 3 * lda + p], t3);
                 }
+                C[ci + j] += alpha * (s0 + t0);
+                C[ci + j + 1] += alpha * (s1 + t1);
+                C[ci + j + 2] += alpha * (s2 + t2);
+                C[ci + j + 3] += alpha * (s3 + t3);
             }
-        } else {
-            for (int i = 0; i < n; i++) {
-                int aiOff = aOff + i * lda;
-                int biOff = bOff + i * ldb;
-                int ciOff = cOff + i * ldc;
-                for (int j = 0; j <= i; j++) {
-                    int ajOff = aOff + j * lda;
-                    int bjOff = bOff + j * ldb;
-                    double sum1 = 0.0;
-                    double sum2 = 0.0;
-                    int l = 0;
-                    for (; l + 3 < k; l += 4) {
-                        sum1 = Math.fma(A[aiOff + l], B[bjOff + l], sum1);
-                        sum1 = Math.fma(A[aiOff + l + 1], B[bjOff + l + 1], sum1);
-                        sum1 = Math.fma(A[aiOff + l + 2], B[bjOff + l + 2], sum1);
-                        sum1 = Math.fma(A[aiOff + l + 3], B[bjOff + l + 3], sum1);
-                        sum2 = Math.fma(B[biOff + l], A[ajOff + l], sum2);
-                        sum2 = Math.fma(B[biOff + l + 1], A[ajOff + l + 1], sum2);
-                        sum2 = Math.fma(B[biOff + l + 2], A[ajOff + l + 2], sum2);
-                        sum2 = Math.fma(B[biOff + l + 3], A[ajOff + l + 3], sum2);
-                    }
-                    for (; l < k; l++) {
-                        sum1 = Math.fma(A[aiOff + l], B[bjOff + l], sum1);
-                        sum2 = Math.fma(B[biOff + l], A[ajOff + l], sum2);
-                    }
-                    C[ciOff + j] += alpha * (sum1 + sum2);
+            for (; j < end; j++) {
+                int aj = aOff + j * lda, bj = bOff + j * ldb;
+                double s = 0, t = 0;
+                for (int p = 0; p < k; p++) {
+                    s = Math.fma(A[ai + p], B[bj + p], s);
+                    t = Math.fma(B[bi + p], A[aj + p], t);
                 }
+                C[ci + j] += alpha * (s + t);
             }
         }
     }
@@ -150,32 +126,30 @@ interface Dsyr2k {
                                double[] A, int aOff, int lda,
                                double[] B, int bOff, int ldb,
                                double[] C, int cOff, int ldc, boolean upper) {
-        if (upper) {
-            for (int p = 0; p < k; p++) {
-                int apOff = aOff + p * lda;
-                int bpOff = bOff + p * ldb;
-                for (int i = 0; i < n; i++) {
-                    double alphaAi = alpha * A[apOff + i];
-                    double alphaBi = alpha * B[bpOff + i];
-                    int ciOff = cOff + i * ldc;
-                    for (int j = i; j < n; j++) {
-                        C[ciOff + j] = Math.fma(alphaAi, B[bpOff + j], C[ciOff + j]);
-                        C[ciOff + j] = Math.fma(alphaBi, A[apOff + j], C[ciOff + j]);
-                    }
+        int p = 0;
+        for (; p + 1 < k; p += 2) {
+            int a0 = aOff + p * lda, b0 = bOff + p * ldb;
+            int a1 = a0 + lda, b1 = b0 + ldb;
+            for (int i = 0; i < n; i++) {
+                double x0 = alpha * A[a0 + i], y0 = alpha * B[b0 + i];
+                double x1 = alpha * A[a1 + i], y1 = alpha * B[b1 + i];
+                int ci = cOff + i * ldc, end = upper ? n : i + 1;
+                for (int j = upper ? i : 0; j < end; j++) {
+                    double v = Math.fma(x0, B[b0 + j], C[ci + j]);
+                    v = Math.fma(y0, A[a0 + j], v);
+                    v = Math.fma(x1, B[b1 + j], v);
+                    C[ci + j] = Math.fma(y1, A[a1 + j], v);
                 }
             }
-        } else {
-            for (int p = 0; p < k; p++) {
-                int apOff = aOff + p * lda;
-                int bpOff = bOff + p * ldb;
-                for (int i = 0; i < n; i++) {
-                    double alphaAi = alpha * A[apOff + i];
-                    double alphaBi = alpha * B[bpOff + i];
-                    int ciOff = cOff + i * ldc;
-                    for (int j = 0; j <= i; j++) {
-                        C[ciOff + j] = Math.fma(alphaAi, B[bpOff + j], C[ciOff + j]);
-                        C[ciOff + j] = Math.fma(alphaBi, A[apOff + j], C[ciOff + j]);
-                    }
+        }
+        if (p < k) {
+            int ap = aOff + p * lda, bp = bOff + p * ldb;
+            for (int i = 0; i < n; i++) {
+                double x = alpha * A[ap + i], y = alpha * B[bp + i];
+                int ci = cOff + i * ldc, end = upper ? n : i + 1;
+                for (int j = upper ? i : 0; j < end; j++) {
+                    double v = Math.fma(x, B[bp + j], C[ci + j]);
+                    C[ci + j] = Math.fma(y, A[ap + j], v);
                 }
             }
         }

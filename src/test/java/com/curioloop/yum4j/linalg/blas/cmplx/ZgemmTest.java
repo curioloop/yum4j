@@ -4,6 +4,7 @@
 package com.curioloop.yum4j.linalg.blas.cmplx;
 
 import com.curioloop.yum4j.linalg.blas.BLAS;
+import com.curioloop.yum4j.math.ArrayPool;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,6 +12,31 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ZgemmTest {
 
     private static final double TOL = 1e-10;
+
+    @Test
+    void packedComplexUpdatesPreserveOffsetsAndPartialTiles() {
+        var pool = new ArrayPool.OfDouble();
+        int m = 7, k = 67;
+        for (var trans : BLAS.Trans.values()) {
+            int lda = (trans == BLAS.Trans.NoTrans ? k : m) + 3;
+            double[] a = ZBlasTestSupport.randomComplexMatrix(trans == BLAS.Trans.NoTrans ? m : k, lda, 71L);
+            for (int tail = 0; tail < Zgemm.ZNR; tail++) {
+                int n = Zgemm.ZNC + tail, ldb = n + 5, ldc = n + 7;
+                double[] b = ZBlasTestSupport.randomComplexMatrix(k, ldb, 73L);
+                double[] c = ZBlasTestSupport.randomComplexMatrix(m, ldc, 79L);
+                double[] expected = c.clone();
+                ZBlasTestSupport.refZgemm(trans, BLAS.Trans.NoTrans, m, n, k, 0.75, -0.25,
+                        a, 2, lda, b, 4, ldb, 1, 0, expected, 6, ldc);
+                if (trans == BLAS.Trans.NoTrans) {
+                    Zgemm.zgemmNNPacked(m, n, k, 0.75, -0.25, a, 1, lda, b, 2, ldb, c, 3, ldc, pool);
+                } else {
+                    Zgemm.zgemmTNPacked(m, n, k, 0.75, -0.25, a, 1, lda, b, 2, ldb, c, 3, ldc,
+                            trans == BLAS.Trans.Conj, pool);
+                }
+                ZBlasTestSupport.assertArrayClose("packed " + trans + " tail " + tail, expected, c, TOL);
+            }
+        }
+    }
 
     @Test
     void testBasic() {

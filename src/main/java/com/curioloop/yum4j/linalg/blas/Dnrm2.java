@@ -3,6 +3,9 @@
  */
 package com.curioloop.yum4j.linalg.blas;
 
+import jdk.incubator.vector.DoubleVector;
+import jdk.incubator.vector.VectorOperators;
+
 /**
  * DNRM2 computes the Euclidean norm of a vector.
  * 
@@ -43,6 +46,12 @@ public interface Dnrm2 {
     static double dnrm2(int n, double[] x, int xOff, int incX) {
         if (n <= 0) return 0.0;
         if (n == 1) return Math.abs(x[xOff]);
+
+        if (incX == 1 && n >= 128 && SIMD.supportDdot()) {
+            double sum = contiguousSquares(n, x, xOff);
+            // Repeat with scaling if squares overflowed or underflow could affect the norm.
+            if (sum >= n * TSML * TSML && Double.isFinite(sum)) return Math.sqrt(sum);
+        }
 
         double asml = 0.0;
         double amed = 0.0;
@@ -101,5 +110,26 @@ public interface Dnrm2 {
         }
 
         return scl * Math.sqrt(sumsq);
+    }
+
+    private static double contiguousSquares(int n, double[] x, int off) {
+        var species = Gate.SPECIES;
+        int width = Gate.LANES;
+        var zero = DoubleVector.zero(species);
+        DoubleVector s0 = zero, s1 = zero, s2 = zero, s3 = zero;
+        int i = 0;
+        for (; i <= n - 4 * width; i += 4 * width) {
+            var v0 = DoubleVector.fromArray(species, x, off + i);
+            var v1 = DoubleVector.fromArray(species, x, off + i + width);
+            var v2 = DoubleVector.fromArray(species, x, off + i + 2 * width);
+            var v3 = DoubleVector.fromArray(species, x, off + i + 3 * width);
+            s0 = v0.fma(v0, s0);
+            s1 = v1.fma(v1, s1);
+            s2 = v2.fma(v2, s2);
+            s3 = v3.fma(v3, s3);
+        }
+        double sum = s0.add(s1).add(s2.add(s3)).reduceLanes(VectorOperators.ADD);
+        for (; i < n; i++) sum = Math.fma(x[off + i], x[off + i], sum);
+        return sum;
     }
 }

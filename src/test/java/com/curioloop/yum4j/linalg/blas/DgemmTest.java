@@ -29,6 +29,47 @@ public class DgemmTest {
     // ========================================
 
     @Test
+    void packedTilesRespectEveryColumnTailAndRowPadding() {
+        var pool = new com.curioloop.yum4j.math.ArrayPool.OfDouble();
+        int m = 7, k = 131;
+        double[] a = createRandomMatrix(m, k);
+        for (int tail = 0; tail < Dgemm.NR; tail++) {
+            int n = Dgemm.NR + tail, ldc = n + 5;
+            double[] b = createRandomMatrix(k, n);
+            double[] actual = createRandomMatrix(m, ldc);
+            double[] expected = actual.clone();
+            BlasTestSupport.scalarDgemm(BLAS.Trans.NoTrans, BLAS.Trans.NoTrans, m, n, k,
+                    -0.75, a, 0, k, b, 0, n, 1.0, expected, 2, ldc);
+            Dgemm.dgemmNNPacked(m, n, k, -0.75, a, 0, k, b, 0, n, actual, 2, ldc, pool);
+            assertThat(maxDiff(actual, expected)).isLessThan(1e-11);
+        }
+    }
+
+    @Test
+    void packedTransposedRightWithOffsetsAndPaddedEdges() {
+        int m = 131, n = 137, k = 135, lda = 141, ldb = 139, ldc = 145;
+        double[] a = createRandomMatrix(k, lda);
+        double[] b = createRandomMatrix(n, ldb);
+        for (var trans : new BLAS.Trans[]{BLAS.Trans.NoTrans, BLAS.Trans.Trans}) {
+            double[] actual = createRandomMatrix(m, ldc);
+            double[] expected = actual.clone();
+            BlasTestSupport.scalarDgemm(trans, BLAS.Trans.Trans, m, n, k,
+                    0.75, a, 1, lda, b, 2, ldb, -0.25, expected, 3, ldc);
+            BLAS.dgemm(trans, BLAS.Trans.Trans, m, n, k,
+                    0.75, a, 1, lda, b, 2, ldb, -0.25, actual, 3, ldc);
+            assertThat(maxDiff(actual, expected)).isLessThan(1e-11);
+        }
+    }
+
+    @Test
+    void rectangularPackingHandlesPartialTilesAndPanels() {
+        testNN(65, 1025, 129);
+        testTN(1025, 67, 129);
+        testNN(65, 67, 1025);
+        testTN(65, 67, 1025);
+    }
+
+    @Test
     void testNN_Small() {
         for (int m : SMALL_SIZES) {
             for (int n : SMALL_SIZES) {

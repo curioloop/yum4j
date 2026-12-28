@@ -536,6 +536,28 @@ FFT.dct(data, dctPool);
 FFT.idct(data, dctPool);
 ```
 
+### BLAS kernel dispatch
+
+Packed DGEMM uses four rows and two JVM-preferred double vectors per row
+(4 × 4, 4 × 8 or 4 × 16 for 128, 256 or 512 bits). Partial tiles use scalar
+four-column slices. With SIMD enabled, DGEMM NT/TT also use packing when
+all three dimensions are at least 128. Left-side DSYMM reuses the same kernel
+when both dimensions are at least 128, reading only the stored triangle.
+`-Dyum4j.vector=false` disables SIMD; `-Dyum4j.gemm.pack=false` disables packing.
+Packed ZGEMM uses two rows and two vectors of complex columns, separating
+real and imaginary values only inside the packed B panel. Public complex
+arrays remain interleaved. Left-side non-transposed DTRMM reuses the SIMD
+row update for wide inputs. DSYRK and DSYR2K group independent columns or
+fuse consecutive rank updates without changing each element's FMA order.
+
+Left-side non-transposed upper triangular DTRSM fuses four row updates
+for at least 128 right-hand sides. SIMD DGEMV
+(non-transposed) and DSYMV process pairs of rows. DROT vectorizes
+non-overlapping contiguous ranges of at least 64 elements. Contiguous
+DNRM2 vectors of length 128 or more use SIMD sums of squares, falling back
+to scaled accumulation for non-finite or very small sums. Vector reductions
+may differ from scalar results in the last few bits.
+
 ## API Reference
 
 ### FFT (facade — NumPy-compatible FFT entry point)

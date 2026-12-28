@@ -9,6 +9,7 @@
  */
 package com.curioloop.yum4j.linalg.blas.cmplx;
 
+import com.curioloop.yum4j.linalg.blas.BLAS;
 import com.curioloop.yum4j.math.ArrayPool;
 import org.openjdk.jmh.annotations.*;
 
@@ -43,6 +44,20 @@ public class PackedZgemmBenchmark {
             C0[i] = rng.nextDouble();
         }
         pool = new ArrayPool.OfDouble();
+    }
+
+    @Benchmark
+    public double[] dispatchNN() {
+        Zgemm.zgemm(BLAS.Trans.NoTrans, BLAS.Trans.NoTrans, n, n, n, 0.75, -0.25,
+                A, 0, n, B, 0, n, 1.0, 0.0, C0, 0, n);
+        return C0;
+    }
+
+    @Benchmark
+    public double[] dispatchConj() {
+        Zgemm.zgemm(BLAS.Trans.Conj, BLAS.Trans.NoTrans, n, n, n, 0.75, -0.25,
+                A, 0, n, B, 0, n, 1.0, 0.0, C0, 0, n);
+        return C0;
     }
 
     @Benchmark

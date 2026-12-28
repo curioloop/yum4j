@@ -46,7 +46,7 @@ class DrotTest {
 
     @Test
     void testRandomParityVariousStrides() {
-        int[] sizes = {1, 5, 17};
+        int[] sizes = {1, 5, 17, 131};
         int[][] increments = {
             {1, 1},
             {3, 3},
@@ -69,6 +69,19 @@ class DrotTest {
                 }
             }
         }
+    }
+
+    @Test
+    void overlappingRotationRetainsSequentialUpdates() {
+        double[] actual = new Random(42).doubles(132, -1, 1).toArray();
+        double[] expected = actual.clone();
+        for (int j = 0; j < 131; j++) {
+            double x = expected[j], y = expected[j + 1];
+            expected[j] = Math.fma(0.6, x, 0.8 * y);
+            expected[j + 1] = Math.fma(0.6, y, -0.8 * x);
+        }
+        BLAS.drot(131, actual, 0, 1, actual, 1, 1, 0.6, 0.8);
+        assertArrayClose(expected, actual, TOL);
     }
 
     private static void verifyParity(int n, int incX, int incY, double c, double s, long seed) {

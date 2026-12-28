@@ -583,6 +583,7 @@ class DtrsmTest {
 
     @Test
     void testLeftWideRandomParity() {
+        verifyRandomLeftParity(BLAS.Uplo.Upper, BLAS.Trans.NoTrans, BLAS.Diag.NonUnit, 25, 257, 29, 263);
         verifyRandomLeftParity(BLAS.Uplo.Lower, BLAS.Trans.NoTrans, BLAS.Diag.Unit, 24, 160, 29, 167);
         verifyRandomLeftParity(BLAS.Uplo.Upper, BLAS.Trans.Trans, BLAS.Diag.NonUnit, 24, 160, 29, 167);
         verifyRandomLeftParity(BLAS.Uplo.Upper, BLAS.Trans.NoTrans, BLAS.Diag.NonUnit, 40, 96, 44, 101);

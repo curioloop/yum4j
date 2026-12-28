@@ -97,6 +97,12 @@ class DsymvTest {
     }
 
     @Test
+    void pairedRowsMatchBothTrianglesWithOddTail() {
+        verifyRandomParity(BLAS.Uplo.Upper, 131, 1, 0.75, -0.5, 43, 1, TOL);
+        verifyRandomParity(BLAS.Uplo.Lower, 131, 1, -0.75, 0.5, 44, 1, TOL);
+    }
+
+    @Test
     void testUpperLargeStridedXParity() {
         verifyRandomParity(BLAS.Uplo.Upper, 96, 96, 0.75, -0.5, 96, 1, 1e-9);
     }

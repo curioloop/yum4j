@@ -88,44 +88,30 @@ interface Dsyrk {
                                 double[] A, int aOff, int lda,
                                 double[] C, int cOff, int ldc, boolean upper, int kStart) {
         if (k <= THRESHOLD) {
-            // Base case: direct accumulation with 4-way unrolling
-            if (upper) {
-                for (int i = 0; i < n; i++) {
-                    int aiOff = aOff + i * lda + kStart;
-                    for (int j = i; j < n; j++) {
-                        int ajOff = aOff + j * lda + kStart;
-                        double sum = 0.0;
-                        int p = 0;
-                        for (; p + 3 < k; p += 4) {
-                            sum = Math.fma(A[aiOff + p], A[ajOff + p], sum);
-                            sum = Math.fma(A[aiOff + p + 1], A[ajOff + p + 1], sum);
-                            sum = Math.fma(A[aiOff + p + 2], A[ajOff + p + 2], sum);
-                            sum = Math.fma(A[aiOff + p + 3], A[ajOff + p + 3], sum);
-                        }
-                        for (; p < k; p++) {
-                            sum = Math.fma(A[aiOff + p], A[ajOff + p], sum);
-                        }
-                        C[cOff + i * ldc + j] += alpha * sum;
+            // Independent output columns share the input row without reordering each dot product.
+            for (int i = 0; i < n; i++) {
+                int ai = aOff + i * lda + kStart, ci = cOff + i * ldc;
+                int j = upper ? i : 0, end = upper ? n : i + 1;
+                for (; j + 3 < end; j += 4) {
+                    int aj = aOff + j * lda + kStart;
+                    double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                    for (int p = 0; p < k; p++) {
+                        double x = A[ai + p];
+                        s0 = Math.fma(x, A[aj + p], s0);
+                        s1 = Math.fma(x, A[aj + lda + p], s1);
+                        s2 = Math.fma(x, A[aj + 2 * lda + p], s2);
+                        s3 = Math.fma(x, A[aj + 3 * lda + p], s3);
                     }
+                    C[ci + j] += alpha * s0;
+                    C[ci + j + 1] += alpha * s1;
+                    C[ci + j + 2] += alpha * s2;
+                    C[ci + j + 3] += alpha * s3;
                 }
-            } else {
-                for (int i = 0; i < n; i++) {
-                    int aiOff = aOff + i * lda + kStart;
-                    for (int j = 0; j <= i; j++) {
-                        int ajOff = aOff + j * lda + kStart;
-                        double sum = 0.0;
-                        int p = 0;
-                        for (; p + 3 < k; p += 4) {
-                            sum = Math.fma(A[aiOff + p], A[ajOff + p], sum);
-                            sum = Math.fma(A[aiOff + p + 1], A[ajOff + p + 1], sum);
-                            sum = Math.fma(A[aiOff + p + 2], A[ajOff + p + 2], sum);
-                            sum = Math.fma(A[aiOff + p + 3], A[ajOff + p + 3], sum);
-                        }
-                        for (; p < k; p++) {
-                            sum = Math.fma(A[aiOff + p], A[ajOff + p], sum);
-                        }
-                        C[cOff + i * ldc + j] += alpha * sum;
-                    }
+                for (; j < end; j++) {
+                    int aj = aOff + j * lda + kStart;
+                    double sum = 0;
+                    for (int p = 0; p < k; p++) sum = Math.fma(A[ai + p], A[aj + p], sum);
+                    C[ci + j] += alpha * sum;
                 }
             }
             return;
@@ -157,28 +143,28 @@ interface Dsyrk {
                               double[] A, int aOff, int lda,
                               double[] C, int cOff, int ldc, boolean upper) {
         if (k <= THRESHOLD) {
-            // Base case: direct rank-1 updates with row-major access
-            // C += alpha * Σₚ A[p,:]ᵀ * A[p,:]
-            if (upper) {
-                for (int p = 0; p < k; p++) {
-                    int rowOff = aOff + p * lda;
-                    for (int i = 0; i < n; i++) {
-                        double alphaAi = alpha * A[rowOff + i];
-                        int cRowOff = cOff + i * ldc;
-                        for (int j = i; j < n; j++) {
-                            C[cRowOff + j] = Math.fma(alphaAi, A[rowOff + j], C[cRowOff + j]);
-                        }
+            int p = 0;
+            for (; p + 3 < k; p += 4) {
+                int a0 = aOff + p * lda, a1 = a0 + lda, a2 = a1 + lda, a3 = a2 + lda;
+                for (int i = 0; i < n; i++) {
+                    int ci = cOff + i * ldc, end = upper ? n : i + 1;
+                    double x0 = alpha * A[a0 + i], x1 = alpha * A[a1 + i];
+                    double x2 = alpha * A[a2 + i], x3 = alpha * A[a3 + i];
+                    for (int j = upper ? i : 0; j < end; j++) {
+                        double v = Math.fma(x0, A[a0 + j], C[ci + j]);
+                        v = Math.fma(x1, A[a1 + j], v);
+                        v = Math.fma(x2, A[a2 + j], v);
+                        C[ci + j] = Math.fma(x3, A[a3 + j], v);
                     }
                 }
-            } else {
-                for (int p = 0; p < k; p++) {
-                    int rowOff = aOff + p * lda;
-                    for (int i = 0; i < n; i++) {
-                        double alphaAi = alpha * A[rowOff + i];
-                        int cRowOff = cOff + i * ldc;
-                        for (int j = 0; j <= i; j++) {
-                            C[cRowOff + j] = Math.fma(alphaAi, A[rowOff + j], C[cRowOff + j]);
-                        }
+            }
+            for (; p < k; p++) {
+                int row = aOff + p * lda;
+                for (int i = 0; i < n; i++) {
+                    double x = alpha * A[row + i];
+                    int ci = cOff + i * ldc, end = upper ? n : i + 1;
+                    for (int j = upper ? i : 0; j < end; j++) {
+                        C[ci + j] = Math.fma(x, A[row + j], C[ci + j]);
                     }
                 }
             }
