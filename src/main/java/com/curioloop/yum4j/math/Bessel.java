@@ -40,6 +40,7 @@ public final class Bessel {
     private static final double FORTH_ROOT_EPSILON = Math.sqrt(Math.sqrt(MACHINE_EPSILON));
     private static final double EULER = 0.57721566490153286060;
     private static final double LOG_MAX_VALUE = Math.log(Double.MAX_VALUE);
+    private static final double EXP_MINUS_512 = Math.exp(-512.0);
     private static final double MAX_FACTORIAL = 170.0;
     private static final int MAX_ITERATIONS = 100000;
     private static final int ROOT_MAX_ITERATIONS = 200;
@@ -47,6 +48,8 @@ public final class Bessel {
     private static final int NEED_Y = 2;
     private static final int NEED_I = 1;
     private static final int NEED_K = 2;
+    private static final int NEED_I_PRIME = 3;
+    private static final int NEED_K_PRIME = 4;
     private static final double[] BESSEL_I0_SMALL_COEFFICIENTS = {
         1.00000000000000000e+00,
         2.49999999999999909e-01,
@@ -365,8 +368,36 @@ public final class Bessel {
             }
             throw new IllegalArgumentException("iPrime: derivative is indeterminate at x=0 for order=" + nu);
         }
-        if (sameParameter(nu, 0.0)) {
+        if (nu == 0.0) {
             return i(1.0, x);
+        }
+        if (nu == -0.5 && x >= 0.5 && x <= 1.0) {
+            // I_{-1/2} = sqrt(2/(pi*x)) cosh(x). Expand the derivative around
+            // r*tanh(r) = 1/2 so both terms vanish with h instead of cancelling.
+            // Store r as a high/low pair to resolve adjacent binary64 inputs.
+            double r = 0.77170231920910422397935487;
+            double h = (x - r) + 3.5399407110743265e-17;
+            double factor = h * Math.cosh(h) / (2 * r) + (x - 0.25 / r) * Math.sinh(h);
+            return Math.sqrt(2.0 / (Math.PI * x)) * Math.cosh(r) * factor / x;
+        }
+        if (nu < 0.0 && nu == Math.rint(nu)) {
+            nu = -nu;
+        }
+        // Reflect before shifting when nu-1 loses order bits or an adjacent
+        // I can overflow. For tiny x even K' may overflow; use I directly.
+        if (nu < 0.0 && (nu - 1.0 + 1.0 != nu || x > LOG_MAX_VALUE)) {
+            double kp = kPrime(-nu, x);
+            if (Double.isFinite(kp)) {
+                return Math.fma((2.0 / Math.PI) * sinPi(-nu), kp, iPrime(-nu, x));
+            }
+        }
+        // Avoid rounding a tiny order away in nu - 1, or overflowing I(nu-1).
+        if ((nu > 0.0 && nu <= 0.5 && x < 0.25 * nu) || (nu < 0.0 && x < 0.25)) {
+            double term = (nu * i(nu, x)) / x;
+            return Double.isInfinite(term) ? term : term + i(nu + 1.0, x);
+        }
+        if (nu > 0.0 && x / nu >= 0.25 && !isAsymptoticBesselILargeX(nu, x)) {
+            return besselIK(nu, x, NEED_I_PRIME);
         }
         return besselIDerivativeLinear(nu, x);
     }
@@ -383,7 +414,9 @@ public final class Bessel {
         if (sameParameter(nu, 0.0)) {
             return -k(1.0, x);
         }
-        return besselKDerivativeLinear(nu, x);
+        nu = Math.abs(nu);
+        return nu == Math.rint(nu) && x < 512.0 && nu <= Integer.MAX_VALUE
+            ? besselKn((int) nu, x, true) : besselIK(nu, x, NEED_K_PRIME);
     }
 
     /**
@@ -1367,18 +1400,6 @@ public final class Bessel {
         return 0.5 * result + 0.5 * result2;
     }
 
-    private static double besselKDerivativeLinear(double v, double x) {
-        double result = k(v - 1.0, x);
-        if (result >= Double.MAX_VALUE) {
-            return -result;
-        }
-        double result2 = k(v + 1.0, x);
-        if (result2 >= Double.MAX_VALUE - result) {
-            return Double.NEGATIVE_INFINITY;
-        }
-        return -0.5 * result - 0.5 * result2;
-    }
-
     private static double besselJDerivativeSmallZSeries(double v, double x) {
         double prefix;
         if (v < MAX_FACTORIAL) {
@@ -1884,7 +1905,7 @@ public final class Bessel {
             }
             return v == 0.0 ? 1.0 : 0.0;
         }
-        if (sameParameter(v, 0.5)) {
+        if (v == 0.5) {
             if (weighted) {
                 return -Math.expm1(-2.0 * x) / Math.sqrt(2.0 * x * Math.PI);
             }
@@ -1892,21 +1913,23 @@ public final class Bessel {
                 double e = Math.exp(x / 2.0);
                 return e * (e / Math.sqrt(2.0 * x * Math.PI));
             }
-            return Math.sqrt(2.0 / (x * Math.PI)) * Math.sinh(x);
+            return Math.sqrt(2.0 / Math.PI) * (Math.sinh(x) / Math.sqrt(x));
         }
-        if (sameParameter(v, 0.0)) {
+        if (v == 0.0) {
             return besselI0(x, weighted);
         }
-        if (sameParameter(v, 1.0)) {
+        if (v == 1.0) {
             return besselI1(x, weighted);
+        }
+        if (v < 0.0 && v == Math.rint(v)) {
+            return cylBesselIPositiveX(-v, x, weighted);
         }
         if (v > 0.0 && x / v < 0.25) {
             double result = besselISmallZSeries(v, x);
             return weighted ? result * Math.exp(-x) : result;
         }
 
-        Double2 pair = besselIK(v, x, NEED_I);
-        double iv = pair._1();
+        double iv = besselIK(v, x, NEED_I);
         if (!weighted) {
             return iv;
         }
@@ -1928,21 +1951,41 @@ public final class Bessel {
         }
 
         double raw;
-        if (isInteger(v)) {
-            raw = besselKn((int) Math.rint(v), x);
+        if (v == Math.rint(v) && x < 512.0 && Math.abs(v) <= Integer.MAX_VALUE) {
+            raw = besselKn((int) v, x, false);
         } else {
-            Double2 pair = besselIK(v, x, NEED_K);
-            raw = pair._2();
+            raw = besselIK(v, x, NEED_K);
         }
         return weighted ? raw * Math.exp(-x) : raw;
     }
 
     private static double besselISmallZSeries(double v, double x) {
         double prefix;
-        if (v < MAX_FACTORIAL) {
-            prefix = Math.pow(x / 2.0, v) / Gamma.tgamma(v + 1.0);
+        int scale = 0;
+        if (v >= MAX_FACTORIAL) {
+            // x/v < 1/4: Stirling bounds the whole series by
+            // (e/8)^v exp(v/64) / sqrt(2 pi v), below half an ulp of zero at v >= 700.
+            if (v >= 700.0) return 0.0;
+            // Form (x/2)^v / Gamma(v+1) by shifting the order. Subtracting two
+            // large logarithms loses the low bits of x and can round the seed to zero.
+            int n = (int) v;
+            double fraction = v - n;
+            scale = 512;
+            prefix = Math.scalb(Math.pow(x / 2, fraction), scale) / Gamma.tgamma(1 + fraction);
+            for (int j = n; j > 0; --j) {
+                prefix *= x / (2 * (fraction + j));
+            }
+        } else if (x < Double.MIN_NORMAL) {
+            if (v < 0.5) {
+                prefix = Math.pow(x, v) / (Math.pow(2, v) * Gamma.tgamma(v + 1));
+            } else {
+                // Keep x/2 representable even for the least subnormal input.
+                scale = 512;
+                prefix = Math.scalb(x, scale - 1) * Math.pow(x, v - 1)
+                        / (Math.pow(2, v - 1) * Gamma.tgamma(v + 1));
+            }
         } else {
-            prefix = Math.exp(v * Math.log(x / 2.0) - Gamma.lgamma(v + 1.0));
+            prefix = Math.pow(x / 2.0, v) / Gamma.tgamma(v + 1.0);
         }
         if (prefix == 0.0) {
             return 0.0;
@@ -1956,81 +1999,101 @@ public final class Bessel {
             term /= k + v;
             sum += term;
             if (Math.abs(term) <= Math.abs(sum) * MACHINE_EPSILON) {
-                return prefix * sum;
+                return scale == 0 ? prefix * sum : Math.scalb(prefix * sum, -scale);
             }
         }
         throw new IllegalStateException("Bessel I small-z series did not converge for v=" + v + ", x=" + x);
     }
 
-    private static Double2 besselIK(double v, double x, int kind) {
-        boolean reflect = false;
-        if (v < 0.0) {
-            reflect = true;
-            v = -v;
-            kind |= NEED_K;
-        }
-        if (v > Integer.MAX_VALUE) {
+    private static double besselIK(double v, double x, int kind) {
+        boolean reflect = v < 0.0;
+        v = Math.abs(v);
+        if (Math.rint(v) >= Integer.MAX_VALUE) {
             throw new IllegalStateException("Bessel order is too large to evaluate: " + v);
+        }
+        // cosh(t) >= 1 + t²/2 bounds K(v±1) by a Gaussian integral
+        // proportional to exp(-x + (v+1)²/(2x)); I overflows by the Wronskian.
+        if (x > 2.0 * v + 1500.0) {
+            return kind == NEED_K ? 0.0 : kind == NEED_K_PRIME ? -0.0 : Double.POSITIVE_INFINITY;
         }
 
         int n = (int) Math.rint(v);
         double u = v - n;
-        double iv;
-        double kv;
-        double kv1;
-
-        if (x <= 2.0) {
-            Double2 seeds = temmeIK(u, x);
-            kv = seeds._1();
-            kv1 = seeds._2();
-        } else {
-            Double2 seeds = cf2IK(u, x);
-            kv = seeds._1();
-            kv1 = seeds._2();
+        // For n=0 use K(-v), K(1-v) so K(v+1) cannot overflow before K' does.
+        if (kind == NEED_K_PRIME && n == 0) {
+            u = -v;
         }
-
-        double prev = kv;
-        double current = kv1;
+        // Apply exp(-x) in chunks as the recurrence grows; K(u) may underflow
+        // even though both K(v) and the Wronskian result are normal.
+        int chunks = (int) (x / 512.0);
+        Double2 seeds = x <= 2.0 ? temmeIK(u, x) : cf2IK(u, x, x - chunks * 512.0);
+        double prev = seeds._1();
+        double current = seeds._2();
+        // Stop at K(v-1), K(v) for K' so both terms have the same sign.
+        int steps = kind == NEED_K_PRIME ? n - 1 : n;
         double scale = 1.0;
-        for (int k = 1; k <= n; k++) {
+        for (int k = 1; k <= steps; k++) {
             double factor = 2.0 * (u + k) / x;
-            if ((factor < 1.0) && ((Double.MAX_VALUE - Math.abs(prev)) / factor < Math.abs(current))) {
+            if (chunks > 0 && current >= 1.0) {
+                prev *= EXP_MINUS_512;
+                current *= EXP_MINUS_512;
+                chunks--;
+            } else if ((Double.MAX_VALUE - prev) / factor < current) {
                 prev /= current;
                 scale /= current;
                 current = 1.0;
+                if (scale == 0.0) {
+                    if (kind == NEED_K_PRIME) {
+                        return Double.NEGATIVE_INFINITY;
+                    }
+                    if (kind == NEED_K) {
+                        return Double.POSITIVE_INFINITY;
+                    }
+                    return reflect ? Math.copySign(Double.POSITIVE_INFINITY, sinPi(v)) : 0.0;
+                }
             }
             double next = factor * current + prev;
             prev = current;
             current = next;
         }
-        kv = prev;
-        kv1 = current;
-
-        if ((kind & NEED_I) != 0) {
-            double lim = (4.0 * v * v + 10.0) / (8.0 * x);
-            lim *= lim;
-            lim *= lim;
-            lim /= 24.0;
-            if ((lim < MACHINE_EPSILON * 10.0) && (x > 100.0)) {
-                iv = asymptoticBesselILargeX(v, x, false);
-            } else if ((v > 0.0) && (x / v < 0.25)) {
-                iv = besselISmallZSeries(v, x);
-            } else {
-                double fv = cf1IK(v, x);
-                iv = scale * (1.0 / x) / (kv * fv + kv1);
+        // With chunks pending, the last step started below 1 (or just
+        // rescaled); even the largest recurrence factor cannot offset exp(-1024).
+        if (chunks > 1) {
+            return kind == NEED_K ? 0.0 : kind == NEED_K_PRIME ? -0.0 : Double.POSITIVE_INFINITY;
+        }
+        if (chunks == 1) {
+            scale /= EXP_MINUS_512;
+        }
+        if (kind == NEED_K_PRIME) {
+            if (n == 0) {
+                return -Math.fma(v / x, prev, current) / scale;
             }
-        } else {
-            iv = Double.NaN;
+            return -Math.fma(v / x, current, prev) / scale;
+        }
+        if (kind == NEED_K) {
+            return prev / scale;
         }
 
-        if (reflect && (kind & NEED_I) != 0) {
+        double iv;
+        if (kind == NEED_I && isAsymptoticBesselILargeX(v, x)) {
+            iv = asymptoticBesselILargeX(v, x, false);
+        } else if (kind == NEED_I && v > 0.0 && x / v < 0.25) {
+            iv = besselISmallZSeries(v, x);
+        } else {
+            double fv = cf1IK(v, x);
+            // CF1 gives I(v+1)/I(v); fold the positive derivative factor into the Wronskian.
+            double numerator = kind == NEED_I_PRIME ? fv + v / x : 1.0;
+            iv = scale * (numerator / x) / (prev * fv + current);
+        }
+
+        if (reflect) {
             double z = u + (n & 1);
-            double fact = (2.0 / Math.PI) * sinPi(z) * kv;
+            double fact = (2.0 / Math.PI) * sinPi(z) * prev;
             if (fact != 0.0) {
                 iv += fact / scale;
             }
         }
-        return new Double2(iv, kv / scale);
+        return iv;
     }
 
     private static Double2 temmeIK(double v, double x) {
@@ -2040,12 +2103,16 @@ public final class Bessel {
 
         double gp = Gamma.tgamma1pm1(v);
         double gm = Gamma.tgamma1pm1(-v);
-        double a = Math.log(x / 2.0);
+        double a = x < Double.MIN_NORMAL ? Math.log(x) - Math.log(2.0) : Math.log(x / 2.0);
         double b = Math.exp(v * a);
         double sigma = -a * v;
         double c = Math.abs(v) < MACHINE_EPSILON ? 1.0 : sinPi(v) / (v * Math.PI);
         double d = Math.abs(sigma) < MACHINE_EPSILON ? 1.0 : Math.sinh(sigma) / sigma;
-        double gamma1 = Math.abs(v) < MACHINE_EPSILON ? -EULER : 0.5 * (gp - gm) * c / v;
+        // (1/Gamma(1-v) - 1/Gamma(1+v))/(2v) loses the low bits of v in 1±v.
+        double vv = v * v;
+        double gamma1 = Math.abs(v) < 0.01
+            ? -EULER + vv * (0.04200263503409524 + vv * (0.04219773455554434 + vv * 0.0072189432466631))
+            : 0.5 * (gp - gm) * c / v;
         double gamma2 = (2.0 + gp + gm) * c / 2.0;
 
         double p = (gp + 1.0) / (2.0 * b);
@@ -2098,7 +2165,7 @@ public final class Bessel {
         throw new IllegalStateException("Bessel CF1_ik did not converge for v=" + v + ", x=" + x);
     }
 
-    private static Double2 cf2IK(double v, double x) {
+    private static Double2 cf2IK(double v, double x, double decay) {
         if (!(Math.abs(x) > 1.0)) {
             throw new IllegalStateException("Bessel CF2_ik requires |x| > 1: " + x);
         }
@@ -2137,7 +2204,7 @@ public final class Bessel {
                 q = 1.0;
             }
             if (Math.abs(bigQ * delta) < Math.abs(s) * tolerance) {
-                double kv = Math.sqrt(Math.PI / (2.0 * x)) * Math.exp(-x) / s;
+                double kv = Math.sqrt(Math.PI / (2.0 * x)) * Math.exp(-decay) / s;
                 double kv1 = kv * (0.5 + v + x + (v * v - 0.25) * f) / x;
                 return new Double2(kv, kv1);
             }
@@ -2234,14 +2301,14 @@ public final class Bessel {
         return core * e * e;
     }
 
-    private static double besselKn(int n, double x) {
+    private static double besselKn(int n, double x, boolean derivative) {
         if (n < 0) {
             n = -n;
         }
         if (n == 0) {
             return besselK0(x);
         }
-        if (n == 1) {
+        if (n == 1 && !derivative) {
             return besselK1(x);
         }
         double prev = besselK0(x);
@@ -2251,6 +2318,9 @@ public final class Bessel {
             double factor = 2.0 * k / x;
             if ((Double.MAX_VALUE - Math.abs(prev)) / factor < Math.abs(current)) {
                 scale /= current;
+                if (scale == 0.0) {
+                    return derivative ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+                }
                 prev /= current;
                 current = 1.0;
             }
@@ -2258,7 +2328,7 @@ public final class Bessel {
             prev = current;
             current = value;
         }
-        return current / scale;
+        return derivative ? -Math.fma(n / x, current, prev) / scale : current / scale;
     }
 
     private static boolean sameSign(double left, double right) {

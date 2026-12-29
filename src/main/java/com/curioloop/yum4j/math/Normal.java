@@ -96,9 +96,6 @@ public final class Normal {
     /** 1 / sqrt(2) */
     private static final double INV_SQRT2 = 0.70710678118654752440;
 
-    /** log(2·sqrt(π)) */
-    private static final double LOG_2_SQRT_PI = Math.log(2.0 * Math.sqrt(Math.PI));
-
     /** sqrt(2) */
     private static final double SQRT2 = 1.41421356237309504880;
     private static final double TWO_DIV_SQRT_PI = 1.128379167095512573896158903121545171688;
@@ -415,7 +412,30 @@ public final class Normal {
      * @return Φ(x)
      */
     public static double cdf(double x) {
-        return 0.5 * erfc(-x * INV_SQRT2);
+        double a = Math.abs(x);
+        if (a < INV_SQRT2) return 0.5 * erfc(-x * INV_SQRT2);
+        if (a >= 39.0) return x < 0.0 ? 0.0 : 1.0;
+        // Use one symmetric kernel: squaring the rounded x/√2 would amplify
+        // its rounding error in the exponent.
+        double exponent = -0.5 * x * x;
+        double error = Math.fma(-0.5 * x, x, -exponent);
+        double scale = scaledNormalTail(a);
+        // exp(error) = 1 + error to double precision. Split the exponential
+        // before underflow so only the final product can be subnormal.
+        scale = Math.fma(error, scale, scale);
+        if (a > 37.6) {
+            if (x > 0.0) return 1.0;
+            double half = Math.exp(0.5 * exponent);
+            return scale * half * half;
+        }
+        double tail = scale * Math.exp(exponent);
+        return x < 0.0 ? tail : 1.0 - tail;
+    }
+
+    /** Writes the standard normal CDF of each input to {@code out}. In-place use is supported. */
+    public static void cdf(double[] x, double[] out) {
+        Commons.checkOutput(x, out);
+        for (int i = 0; i < x.length; i++) out[i] = cdf(x[i]);
     }
 
     /**
@@ -433,7 +453,7 @@ public final class Normal {
      * @return Q(x)
      */
     public static double ccdf(double x) {
-        return 0.5 * erfc(x * INV_SQRT2);
+        return cdf(-x);
     }
 
     /**
@@ -444,39 +464,18 @@ public final class Normal {
      * </pre>
      *
      * <p>Numerically stable in the far left tail where {@link #cdf(double)}
-     * underflows to zero: prefers {@code log(cdf(x))} when that is finite
-     * (the Boost {@code erfc} implementation stays non-zero down to
-     * roughly {@code x ≈ -37}), and switches to an asymptotic expansion
-     * for deeper inputs.
+     * becomes subnormal or underflows to zero. Pull the exp(-x²/2) factor
+     * into log space and use the scaled Boost erfc approximation directly.
+     * In the right tail, use the complement before the CDF rounds to one.
      *
      * @param x evaluation point
      * @return log Φ(x)
      */
     public static double logCdf(double x) {
-        double c = cdf(x);
-        if (c > 0.0) {
-            return Math.log(c);
+        if (x <= -1.0) {
+            return Math.fma(-0.5 * x, x, Math.log(scaledNormalTail(-x)));
         }
-        // cdf(x) underflowed to zero. Use the asymptotic expansion of erfc
-        // for large positive argument t = -x/√2:
-        //   erfc(t) ≈ exp(-t²) / (t·√π) · [1 − 1/(2t²) + 3/(4t⁴) − ...]
-        // Pull the exp(-x²/2) factor into logspace; truncate the alternating
-        // asymptotic series when the next term stops shrinking in magnitude.
-        double t = -x * INV_SQRT2;
-        double t2 = t * t;
-        double leading = -0.5 * x * x - Math.log(t) - LOG_2_SQRT_PI;
-        double term = 1.0;
-        double sum = 1.0;
-        double prev = Double.POSITIVE_INFINITY;
-        for (int k = 1; k < 32; k++) {
-            term *= -(2 * k - 1) / (2.0 * t2);
-            double abs = Math.abs(term);
-            if (abs >= prev) break;
-            sum += term;
-            prev = abs;
-            if (abs < 1e-18) break;
-        }
-        return leading + Math.log(sum);
+        return x > 0.0 ? Math.log1p(-ccdf(x)) : Math.log(cdf(x));
     }
 
     /**
@@ -507,7 +506,21 @@ public final class Normal {
      * @throws ArithmeticException if {@code p} is exactly {@code 0} or {@code 1}
      */
     public static double inv(double p) {
+        if (p > 0.0 && p < Math.sqrt(Double.MIN_NORMAL)) {
+            // Refine Boost's seed in log space before Halley's squared derivative
+            // or the erfc residual loses precision to underflow.
+            double x = -SQRT2 * erfInvImp(1.0, 2.0 * p);
+            double scale = scaledNormalTail(-x);
+            double residual = Math.fma(-0.5 * x, x, -Math.log(p)) + Math.log(scale);
+            return x - residual * (scale / INV_SQRT_2PI);
+        }
         return -SQRT2 * erfcInv(2.0 * p);
+    }
+
+    /** Writes quantiles in order, with the domain of {@link #inv(double)}. Input and output may alias. */
+    public static void inv(double[] p, double[] out) {
+        Commons.checkOutput(p, out);
+        for (int i = 0; i < p.length; i++) out[i] = inv(p[i]);
     }
 
     /**
@@ -526,7 +539,7 @@ public final class Normal {
      * @throws ArithmeticException if {@code p} is exactly {@code 0} or {@code 1}
      */
     public static double invUpperTail(double p) {
-        return SQRT2 * erfcInv(2.0 * p);
+        return -inv(p);
     }
 
     /**
@@ -652,28 +665,7 @@ public final class Normal {
             }
         } else if (invert ? (z < 110.0) : (z < 6.6)) {
             invert = !invert;
-            if (z < 1.5) {
-                result = ERFC_0P5_TO_1P5_Y
-                    + evaluatePolynomial(ERFC_0P5_TO_1P5_P, z - 0.5)
-                    / evaluatePolynomial(ERFC_0P5_TO_1P5_Q, z - 0.5);
-                result = scaledErfcTerm(z, result);
-            } else if (z < 2.5) {
-                result = ERFC_1P5_TO_2P5_Y
-                    + evaluatePolynomial(ERFC_1P5_TO_2P5_P, z - 1.5)
-                    / evaluatePolynomial(ERFC_1P5_TO_2P5_Q, z - 1.5);
-                result = scaledErfcTerm(z, result);
-            } else if (z < 4.5) {
-                result = ERFC_2P5_TO_4P5_Y
-                    + evaluatePolynomial(ERFC_2P5_TO_4P5_P, z - 3.5)
-                    / evaluatePolynomial(ERFC_2P5_TO_4P5_Q, z - 3.5);
-                result = scaledErfcTerm(z, result);
-            } else {
-                double inverse = 1.0 / z;
-                result = ERFC_4P5_TO_6P6_Y
-                    + evaluatePolynomial(ERFC_4P5_TO_6P6_P, inverse)
-                    / evaluatePolynomial(ERFC_4P5_TO_6P6_Q, inverse);
-                result = scaledErfcTerm(z, result);
-            }
+            result = scaledErfcTerm(z, erfcApproximation(z));
         } else {
             result = 0.0;
             invert = !invert;
@@ -682,7 +674,35 @@ public final class Normal {
         return invert ? 1.0 - result : result;
     }
 
+    /** exp(x²/2) Q(x) for x >= 1/√2. */
+    private static double scaledNormalTail(double x) {
+        double z = x * INV_SQRT2;
+        return erfcApproximation(z) * INV_SQRT2 / x;
+    }
+
+    /** Boost rational approximation to z exp(z²) erfc(z) for z >= 0.5. */
+    private static double erfcApproximation(double z) {
+        if (z < 1.5) {
+            return ERFC_0P5_TO_1P5_Y
+                + evaluatePolynomial(ERFC_0P5_TO_1P5_P, z - 0.5)
+                / evaluatePolynomial(ERFC_0P5_TO_1P5_Q, z - 0.5);
+        } else if (z < 2.5) {
+            return ERFC_1P5_TO_2P5_Y
+                + evaluatePolynomial(ERFC_1P5_TO_2P5_P, z - 1.5)
+                / evaluatePolynomial(ERFC_1P5_TO_2P5_Q, z - 1.5);
+        } else if (z < 4.5) {
+            return ERFC_2P5_TO_4P5_Y
+                + evaluatePolynomial(ERFC_2P5_TO_4P5_P, z - 3.5)
+                / evaluatePolynomial(ERFC_2P5_TO_4P5_Q, z - 3.5);
+        }
+        double inverse = 1.0 / z;
+        return ERFC_4P5_TO_6P6_Y
+            + evaluatePolynomial(ERFC_4P5_TO_6P6_P, inverse)
+            / evaluatePolynomial(ERFC_4P5_TO_6P6_Q, inverse);
+    }
+
     private static double scaledErfcTerm(double z, double approximation) {
+        // Keep the split-square correction used by the 64-bit Boost approximation.
         int exponent = Math.getExponent(z) + 1;
         double mantissa = Math.scalb(z, -exponent);
         double high = Math.floor(Math.scalb(mantissa, 32));

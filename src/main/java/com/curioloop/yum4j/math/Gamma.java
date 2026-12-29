@@ -66,7 +66,8 @@ import static com.curioloop.yum4j.math.HornerPoly.evaluatePolynomial;
  *       follow Boost.Math's double-precision branch strategy for the incomplete gamma ratios.</li>
  *   <li>{@link #gammaPInv(double, double)} and {@link #gammaQInv(double, double)}
  *       solve the inverse-on-{@code x} problems with Boost-style DiDonato-Morris
- *       initial guesses followed by a digits-driven second-order root iteration.</li>
+ *       initial guesses followed by a digits-driven second-order root iteration,
+ *       using scaled power series near zero and logarithmic residuals in extreme tails.</li>
  *   <li>{@link #digamma(double)} and {@link #trigamma(double)} reuse the Lanczos
  *       backbone through analytic differentiation of the same scalar approximation.</li>
  *   <li>{@link #polygamma(int, double)} reuses digamma/trigamma for the first two
@@ -580,6 +581,19 @@ public final class Gamma {
         return incomplete(a, x, false, true);
     }
 
+    /** Evaluates P for a fixed shape, sharing log Gamma(a) across the batch. Allows in-place output. */
+    public static void gammaP(double a, double[] x, double[] out) {
+        Commons.checkOutput(x, out);
+        validateShape(a);
+        double logGamma = lgammaPositive(a);
+        for (int i = 0; i < x.length; i++) {
+            double t = x[i];
+            validateArguments(a, t);
+            out[i] = t == 0.0 ? 0.0 : Double.isInfinite(t) ? 1.0
+                    : incompleteImp(a, t, false, true, false, logGamma)._1();
+        }
+    }
+
     /**
      * Returns the upper regularized incomplete gamma ratio.
      *
@@ -741,16 +755,16 @@ public final class Gamma {
             return Double.POSITIVE_INFINITY;
         }
 
-        double prefix = regularizedIncompletePrefix(a, x);
+        return derivativeFromPrefix(a, x, regularizedIncompletePrefix(a, x));
+    }
+
+    private static double derivativeFromPrefix(double a, double x, double prefix) {
         if ((x < 1.0) && (Double.MAX_VALUE * x < prefix)) {
             return Double.POSITIVE_INFINITY;
         }
-        if (prefix == 0.0) {
-            double logDerivative = (a - 1.0) * Math.log(x) - x - lgammaPositive(a);
-            if (logDerivative <= LOG_TRUE_MIN) {
-                return 0.0;
-            }
-            return Math.exp(logDerivative);
+        if (prefix < Double.MIN_NORMAL && x < 1.0) {
+            // x^a can underflow even when x^(a-1) is normal.
+            return Math.pow(x, a - 1.0) * Math.exp(-x - lgammaPositive(a));
         }
         return prefix / x;
     }
@@ -985,43 +999,73 @@ public final class Gamma {
         // for low-precision types (digits <= 36). This port is double-only, so that
         // early-return branch is unreachable and we keep just the initial guess value.
         double guess = findInverseGamma(a, p, q);
-        double normalizedTarget = probability;
-        boolean normalizedInvert = complement;
-        if (normalizedTarget > 0.9) {
-            normalizedTarget = 1.0 - normalizedTarget;
-            normalizedInvert = !normalizedInvert;
+        if (guess < 0.125) {
+            return inverseSmallX(a, p, q, complement);
+        }
+        if (probability < Double.MIN_NORMAL / EPSILON && (!complement || guess > 1.0)) {
+            return inverseLogTail(a, probability, complement, guess);
+        }
+        if (probability > 0.9) {
+            probability = 1.0 - probability;
+            complement = !complement;
         }
 
-        double lower = Double.MIN_NORMAL;
-        if (guess <= lower) {
-            guess = lower;
-        }
-        int digits = gammaInverseDigits(a, guess, complement);
-        double target = normalizedTarget;
-        boolean invert = normalizedInvert;
-        return RootIterators.halleyIterate((root, evaluation) -> gammaInverseRoot(a, target, invert, root, evaluation),
+        return RootIterators.halleyIterate(new RootIterators.HalleyEquation(Gamma::gammaInverseRoot, a, 0, probability, complement),
             guess,
-            lower,
+            0.0,
             Double.MAX_VALUE,
-            digits,
+            DOUBLE_PRECISION_BITS / 2 - 1,
             MAX_INVERSE_ITERATIONS,
             "gammaInv"
         );
     }
 
-    private static int gammaInverseDigits(double a, double guess, boolean complement) {
-        int digits = DOUBLE_PRECISION_BITS;
-        if (digits < 30) {
-            digits *= 2;
-            digits /= 3;
+    private static double inverseSmallX(double a, double p, double q, boolean complement) {
+        // P = x^a (1 + a S) / Gamma(1+a). Solving for x directly avoids
+        // amplifying rounded residuals by 1/a, or overflowing P'' near zero.
+        double reciprocal = 1.0 / a;
+        double base;
+        if (p == 1.0 || !Double.isFinite(reciprocal)) {
+            base = Math.exp(Math.log1p(-q) / a + logGamma1pOverA(a));
         } else {
-            digits /= 2;
-            digits -= 1;
+            // Split the power so the final product rounds into the subnormal range only once.
+            double root = Math.pow(p, 0.5 * reciprocal);
+            if (root == 0.0) {
+                return 0.0;
+            }
+            // Restore the rounding errors of the exponent 1/a and the base 1-q.
+            double correction = Math.fma(-a, reciprocal, 1.0) * Math.log(p);
+            if (complement && q < 0.5) {
+                correction += ((1.0 - p) - q) / p;
+            }
+            double scale = Math.exp(logGamma1pOverA(a) + correction / a);
+            base = root * (root * scale);
         }
-        if ((a < 0.125) && (Math.abs(gammaPDerivativeUnchecked(a, guess)) > 1.0 / Math.sqrt(EPSILON))) {
-            return complement ? DOUBLE_PRECISION_BITS : DOUBLE_PRECISION_BITS - 2;
+        double x = base;
+        for (int i = 0; i < 24 && x > EPSILON; i++) {
+            double next = base * Math.exp(-Math.log1p(a * smallGammaSeries(a, x)) / a);
+            if (Math.abs(next - x) <= Math.ulp(x)) {
+                return next;
+            }
+            x = next;
         }
-        return digits;
+        return x;
+    }
+
+    private static double inverseLogTail(double a, double probability, boolean complement, double x) {
+        // d log(tail) / dx = +/- 1 / (x * series). No subnormal
+        // probability or derivative is formed during this iteration.
+        double logTarget = Math.log(probability);
+        for (int i = 0; i < 12; i++) {
+            double series = complement ? upperFraction(a, x) : lowerSeries(a, x) / a;
+            double residual = logRegularizedPrefix(a, x) + Math.log(series) - logTarget;
+            double next = Math.fma(complement ? residual : -residual, x * series, x);
+            if (Math.abs(next - x) <= Math.ulp(x)) {
+                return next;
+            }
+            x = next;
+        }
+        return x;
     }
 
     private static double findInverseGamma(double a, double p, double q) {
@@ -1175,7 +1219,7 @@ public final class Gamma {
         return sum;
     }
 
-    private static void gammaInverseRoot(double a, double target, boolean invert, double x, double[] evaluation) {
+    private static Double3 gammaInverseRoot(double a, double unused, double target, boolean invert, double x) {
         Double2 valueAndDerivative = incompleteWithDerivative(a, x, invert, true);
         double functionValue = valueAndDerivative._1() - target;
         double firstDerivative = valueAndDerivative._2();
@@ -1194,9 +1238,7 @@ public final class Gamma {
             firstDerivative = -firstDerivative;
             secondDerivative = -secondDerivative;
         }
-        evaluation[0] = functionValue;
-        evaluation[1] = firstDerivative;
-        evaluation[2] = secondDerivative;
+        return new Double3(functionValue, firstDerivative, secondDerivative);
     }
 
     private static double gammaShapeInverseValue(double x, double target, boolean invert, double a) {
@@ -1204,14 +1246,15 @@ public final class Gamma {
     }
 
     private static double incomplete(double a, double x, boolean complement, boolean regularized) {
-        return incompleteImp(a, x, complement, regularized, false)._1();
+        return incompleteImp(a, x, complement, regularized, false, Double.NaN)._1();
     }
 
     private static Double2 incompleteWithDerivative(double a, double x, boolean complement, boolean regularized) {
-        return incompleteImp(a, x, complement, regularized, true);
+        return incompleteImp(a, x, complement, regularized, true, Double.NaN);
     }
 
-    private static Double2 incompleteImp(double a, double x, boolean complement, boolean regularized, boolean withDerivative) {
+    private static Double2 incompleteImp(double a, double x, boolean complement, boolean regularized,
+                                         boolean withDerivative, double logGamma) {
         boolean invert = complement;
 
         boolean isInteger = false;
@@ -1232,7 +1275,7 @@ public final class Gamma {
             evaluationMethod = 1;
         } else if ((x < ROOT_EPSILON) && (a > 1.0)) {
             evaluationMethod = 6;
-        } else if ((x > 1000.0) && ((a < x) || (Math.abs(a - 50.0) / x < 1.0))) {
+        } else if (x > 1000.0 && a < 0.8 * x) {
             invert = !invert;
             evaluationMethod = 7;
         } else if (x < 0.5) {
@@ -1240,19 +1283,10 @@ public final class Gamma {
         } else if (x < 1.1) {
             evaluationMethod = (x * 0.75 < a) ? 2 : 3;
         } else {
-            boolean useTemme = false;
-            if (a > 20.0) {
-                double sigma = Math.abs((x - a) / a);
-                if (a > 200.0) {
-                    if (20.0 / a > sigma * sigma) {
-                        useTemme = true;
-                    }
-                } else if (sigma < 0.4) {
-                    useTemme = true;
-                }
-            }
-
-            if (useTemme) {
+            // Keep Temme near the transition; the outer terms lose accuracy
+            // at large |sigma| and the normal tail amplifies errors in phi.
+            double sigma = Math.abs((x - a) / a);
+            if (a > 20.0 && sigma < 0.25 && sigma * sigma < (a > 1e6 ? 20.0 : 8.0) / a) {
                 evaluationMethod = 5;
             } else if (x - (1.0 / (3.0 * x)) < a) {
                 evaluationMethod = 2;
@@ -1262,6 +1296,8 @@ public final class Gamma {
             }
         }
 
+        // Series and fraction routes share x^a exp(-x) / Gamma(a) with the derivative.
+        double prefix = Double.NaN;
         double result;
         switch (evaluationMethod) {
             case 0:
@@ -1273,18 +1309,33 @@ public final class Gamma {
                     : multiplyByCompleteGamma(finiteHalfQ(a, x), a);
                 break;
             case 2:
-                result = regularized ? regularizedSeriesP(a, x) : lowerSeriesValue(a, x);
-                break;
             case 3:
-                result = regularized
-                    ? 1.0 - regularizedSeriesP(a, x)
-                    : subtractFromCompleteGamma(a, lowerSeriesValue(a, x));
-                invert = !invert;
+                if (evaluationMethod == 3 && regularized && a <= 0.25) {
+                    // Boost's small upper series: keep 1 - x^a/Gamma(1+a)
+                    // separate from the alternating remainder to preserve tiny Q.
+                    double logPower = a * (Math.log(x) - logGamma1pOverA(a));
+                    result = Math.fma(-a * Math.exp(logPower), smallGammaSeries(a, x), -Math.expm1(logPower));
+                    invert = !invert;
+                    break;
+                }
+                if (regularized) {
+                    prefix = regularizedIncompletePrefix(a, x, logGamma);
+                    result = prefix == 0.0 ? 0.0 : prefix * lowerSeries(a, x) / a;
+                } else {
+                    result = lowerSeriesValue(a, x);
+                }
+                if (evaluationMethod == 3) {
+                    result = regularized ? 1.0 - result : subtractFromCompleteGamma(a, result);
+                    invert = !invert;
+                }
                 break;
             case 4:
-                result = regularized
-                    ? regularizedIncompletePrefix(a, x) * upperFraction(a, x)
-                    : upperFractionValue(a, x);
+                if (regularized) {
+                    prefix = regularizedIncompletePrefix(a, x, logGamma);
+                    result = prefix * upperFraction(a, x);
+                } else {
+                    result = upperFractionValue(a, x);
+                }
                 break;
             case 5:
                 result = regularized ? temmeLarge(a, x) : multiplyByCompleteGamma(temmeLarge(a, x), a);
@@ -1296,15 +1347,22 @@ public final class Gamma {
                 result = regularized ? smallXRegularizedP(a, x) : smallXLower(a, x);
                 break;
             case 7:
-                result = regularized
-                    ? (regularizedIncompletePrefix(a, x) / x) * incompleteLargeX(a, x)
-                    : largeXUpper(a, x);
+                if (regularized) {
+                    prefix = regularizedIncompletePrefix(a, x, logGamma);
+                    result = (prefix / x) * incompleteLargeX(a, x);
+                } else {
+                    result = largeXUpper(a, x);
+                }
                 break;
             default:
                 throw new IllegalStateException("Unsupported gamma evaluation method: " + evaluationMethod);
         }
 
-        double derivative = withDerivative ? (regularized ? gammaPDerivativeUnchecked(a, x) : Double.NaN) : Double.NaN;
+        double derivative = Double.NaN;
+        if (withDerivative && regularized) {
+            derivative = Double.isNaN(prefix) || x == 0.0 ? gammaPDerivativeUnchecked(a, x)
+                    : derivativeFromPrefix(a, x, prefix);
+        }
 
         if (regularized) {
             if (result > 1.0 && !Double.isNaN(result)) {
@@ -1352,14 +1410,6 @@ public final class Gamma {
         return q;
     }
 
-    private static double regularizedSeriesP(double a, double x) {
-        double prefix = regularizedIncompletePrefix(a, x);
-        if (prefix == 0.0) {
-            return 0.0;
-        }
-        return prefix * lowerSeries(a, x) / a;
-    }
-
     private static double lowerSeriesValue(double a, double x) {
         double prefix = fullIncompletePrefix(a, x);
         if (prefix == 0.0) {
@@ -1374,7 +1424,7 @@ public final class Gamma {
         for (int iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
             term *= x / (a + iteration);
             sum += term;
-            if (Math.abs(term) <= Math.abs(sum) * SERIES_EPSILON) {
+            if (Math.abs(term) <= Math.abs(sum) * EPSILON) {
                 return sum;
             }
         }
@@ -1403,12 +1453,39 @@ public final class Gamma {
     }
 
     private static double smallXRegularizedP(double a, double x) {
-        double logResult = a * Math.log(x) - lgammaPositive(a + 1.0);
-        if (logResult <= LOG_TRUE_MIN) {
-            return 0.0;
+        return Math.pow(x, a) / tgammaPositive(a + 1.0) * (1.0 - a * x / (a + 1.0));
+    }
+
+    private static double smallGammaSeries(double a, double x) {
+        double term = -x;
+        double sum = term / (a + 1.0);
+        for (int n = 2; n <= MAX_ITERATIONS; n++) {
+            term *= -x / n;
+            double add = term / (a + n);
+            sum += add;
+            if (Math.abs(add) <= EPSILON * Math.abs(sum)) {
+                break;
+            }
         }
-        double result = Math.exp(logResult);
-        return result * (1.0 - a * x / (a + 1.0));
+        return sum;
+    }
+
+    private static double logGamma1pOverA(double a) {
+        if (a > 0.25) {
+            return lgammaPositive(1.0 + a) / a;
+        }
+        // Expand log Gamma(2+a), whose Taylor radius is 2, then undo the shift.
+        double sum = 1.0 - EULER_MASCHERONI - Math.log1p(a) / a;
+        double power = a;
+        for (int n = 2; n <= 20; n++) {
+            double term = (riemannZeta(n) - 1.0) * power / n;
+            sum += term;
+            if (Math.abs(term) < EPSILON * Math.abs(sum)) {
+                break;
+            }
+            power *= -a;
+        }
+        return sum;
     }
 
     private static double smallXLower(double a, double x) {
@@ -1431,7 +1508,7 @@ public final class Gamma {
         for (int iteration = 0; iteration <= MAX_ITERATIONS; iteration++) {
             sum += term;
             double nextTerm = term * aPochhammer / x;
-            if (Math.abs(nextTerm) <= Math.abs(sum) * SERIES_EPSILON) {
+            if (Math.abs(nextTerm) <= Math.abs(sum) * EPSILON) {
                 return sum;
             }
             term = nextTerm;
@@ -1450,19 +1527,20 @@ public final class Gamma {
             z = -z;
         }
 
-        double[] workspace = new double[10];
-        workspace[0] = evaluatePolynomial(TEMME_C0, z);
-        workspace[1] = evaluatePolynomial(TEMME_C1, z);
-        workspace[2] = evaluatePolynomial(TEMME_C2, z);
-        workspace[3] = evaluatePolynomial(TEMME_C3, z);
-        workspace[4] = evaluatePolynomial(TEMME_C4, z);
-        workspace[5] = evaluatePolynomial(TEMME_C5, z);
-        workspace[6] = evaluatePolynomial(TEMME_C6, z);
-        workspace[7] = evaluatePolynomial(TEMME_C7, z);
-        workspace[8] = evaluatePolynomial(TEMME_C8, z);
-        workspace[9] = TEMME_WORKSPACE_BASE;
-
-        double result = evaluatePolynomial(workspace, 1.0 / a);
+        // Preserve HornerPoly's even/odd FMA order without materializing the ten coefficients.
+        double u = 1.0 / a;
+        double u2 = u * u;
+        double even = evaluatePolynomial(TEMME_C8, z);
+        double odd = TEMME_WORKSPACE_BASE;
+        even = Math.fma(even, u2, evaluatePolynomial(TEMME_C6, z));
+        odd = Math.fma(odd, u2, evaluatePolynomial(TEMME_C7, z));
+        even = Math.fma(even, u2, evaluatePolynomial(TEMME_C4, z));
+        odd = Math.fma(odd, u2, evaluatePolynomial(TEMME_C5, z));
+        even = Math.fma(even, u2, evaluatePolynomial(TEMME_C2, z));
+        odd = Math.fma(odd, u2, evaluatePolynomial(TEMME_C3, z));
+        even = Math.fma(even, u2, evaluatePolynomial(TEMME_C0, z));
+        odd = Math.fma(odd, u2, evaluatePolynomial(TEMME_C1, z));
+        double result = Math.fma(odd, u, even);
         result *= Math.exp(-y) / Math.sqrt(TWO_PI * a);
         if (x < a) {
             result = -result;
@@ -1472,28 +1550,56 @@ public final class Gamma {
     }
 
     static double regularizedIncompletePrefix(double a, double x) {
+        return regularizedIncompletePrefix(a, x, Double.NaN);
+    }
+
+    private static double regularizedIncompletePrefix(double a, double x, double logGamma) {
         if (x >= Double.MAX_VALUE) {
             return 0.0;
         }
 
-        double logPrefix;
-        if ((a > 150.0) && (Math.abs((x - a) / a) < 0.5)) {
-            double sigma = (x - a) / a;
-            logPrefix = a * log1pmx(sigma)
-                + 0.5 * Math.log(a)
-                - HALF_LOG_TWO_PI
-                - stirlingCorrection(a);
-        } else {
-            logPrefix = a * Math.log(x) - x - lgammaPositive(a);
+        if (a >= 12.0) {
+            double d = a - x;
+            if (Math.abs(d) > 16384.0 || a > 0x1.0p52) {
+                return Math.exp(logRegularizedPrefix(a, x));
+            }
+            // Boost's split-power strategy, with the rounding errors of x/a
+            // and a-x restored before raising the ratio to a large power.
+            double ratio = x / a;
+            if (ratio == 0.0) {
+                return 0.0;
+            }
+            double correction = Math.fma(-ratio, a, x) / ratio
+                    + (a >= x ? (a - d) - x : a - (x + d));
+            double limit = Math.max(Math.abs(d), -a * Math.log(ratio));
+            double scale = 1.0;
+            while (limit * scale > 700.0) {
+                scale *= 0.5;
+            }
+            double power = Math.pow(ratio, a * scale) * Math.exp(d * scale);
+            double factor = Math.exp(correction - stirlingCorrection(a)) * Math.sqrt(a / TWO_PI);
+            while (scale < 0.5) {
+                power *= power;
+                scale *= 2.0;
+            }
+            return scale == 1.0 ? power * factor : power * (power * factor);
         }
+        double lg = Double.isNaN(logGamma) ? lgammaPositive(a) : logGamma;
+        if (x < 1.0) {
+            return Math.pow(x, a) * Math.exp(-x - lg);
+        }
+        return Math.exp(Math.fma(a, Math.log(x), -x) - lg);
+    }
 
-        if (logPrefix <= LOG_TRUE_MIN) {
-            return 0.0;
-        }
-        if (logPrefix >= LOG_MAX_VALUE) {
-            return Double.POSITIVE_INFINITY;
-        }
-        return Math.exp(logPrefix);
+    private static double logRegularizedPrefix(double a, double x) {
+        return a >= 12.0
+            ? gammaDeviance(a, x) + 0.5 * Math.log(a) - HALF_LOG_TWO_PI - stirlingCorrection(a)
+            : Math.fma(a, Math.log(x), -x) - lgammaPositive(a);
+    }
+
+    private static double gammaDeviance(double a, double x) {
+        double sigma = (x - a) / a;
+        return Math.abs(sigma) <= 0.5 ? a * log1pmx(sigma) : Math.fma(a, Math.log(x / a), a - x);
     }
 
     static double fullIncompletePrefix(double a, double x) {
@@ -1508,7 +1614,10 @@ public final class Gamma {
     }
 
     private static double stirlingCorrection(double a) {
-        return lgammaPositive(a) - ((a - 0.5) * Math.log(a) - a + HALF_LOG_TWO_PI);
+        // Stirling's remainder through a^-11, without subtracting O(a log a) terms.
+        double u = 1.0 / (a * a);
+        return (1.0 / 12 + u * (-1.0 / 360 + u * (1.0 / 1260 + u * (-1.0 / 1680
+            + u * (1.0 / 1188 - u * 691 / 360360))))) / a;
     }
 
     private static double log1pmx(double x) {

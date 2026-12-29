@@ -26,7 +26,18 @@ class SkewNormalDistributionTest {
         assertEquals(0.5 + 1.2 * delta * Math.sqrt(2.0 / Math.PI), distribution.mean(), 1.0e-15);
         assertEquals(variance, distribution.variance(), 1.0e-15);
         assertEquals(3.0 + distribution.kurtosisExcess(), distribution.kurtosis(), 1.0e-15);
-        assertTrue(Double.isFinite(distribution.mode()));
+        assertEquals(1.151019768252465, distribution.mode(), 1e-15);
+    }
+
+    @Test
+    void modeSolvesStationaryEquationForBothShapeSigns() {
+        for (double a : new double[]{1e-20, 0.2, 1, 100, 1e200}) {
+            double z = new SkewNormalDistribution(0, 1, a).mode();
+            assertTrue(z > 0 && z < 1);
+            assertEquals(-z, new SkewNormalDistribution(0, 1, -a).mode());
+            assertEquals(Math.log(a) + Normal.logPdf(a * z),
+                    Math.log(z) + Math.log(Normal.cdf(a * z)), 5e-13);
+        }
     }
 
     @Test

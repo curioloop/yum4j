@@ -8,6 +8,64 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HypergeometricTest {
 
+    // Independently summed with multiprecision arithmetic at the exact double inputs.
+    @Test
+    void oneFOneKeepsBothSidesOfNearbyPolesAndTerminatingParameters() {
+        assertEquals(-870269222690.9435, Hypergeometric.oneFOne(-12.5, Math.nextUp(-11.0), 2.25), 0.1);
+        assertEquals(870269222718.0918, Hypergeometric.oneFOne(-12.5, Math.nextDown(-11.0), 2.25), 0.1);
+        assertEquals(9428.55714489542, Hypergeometric.oneFOne(-90.5, Math.nextUp(-61.0), 6.0), 1e-9);
+        assertEquals(9442.964278786294, Hypergeometric.oneFOne(-90.5, Math.nextDown(-61.0), 6.0), 1e-9);
+        assertEquals(25978371845663.26, Hypergeometric.oneFOne(Math.nextDown(-1.0), 2.0, 80.0), 3.0);
+    }
+
+    @Test
+    void oneFOneUsesRelativeConvergenceBeforeRescalingTricomi() {
+        assertEquals(-1.70289640925968e-15, Hypergeometric.oneFOne(-180.125, 20.25, 10.0), 2e-27);
+        assertEquals(2.100819948067978e-6, Hypergeometric.oneFOne(-80.5, 20.25, 2.5), 3e-18);
+        assertEquals(1.411537069127912, Hypergeometric.oneFOne(3.966857965732564,
+            -121.49604429357916, 30.793701096396802), 2e-13);
+    }
+
+    @Test
+    void oneFOneCombinesKummerExponentsBeforeRounding() {
+        double a = -823.1977232793544, b = -3.164513705375498, z = -124.90473930840051;
+        double expected = 2.7406762559275773e261;
+        assertEquals(expected, Hypergeometric.oneFOne(a, b, z), 3e249);
+        assertEquals(Math.log(expected), Hypergeometric.logOneFOne(a, b, z), 1e-12);
+        assertEquals(Math.sqrt(Math.PI) / 2e10, Hypergeometric.oneFOne(0.5, 1.5, -1e20), 1e-23);
+        assertEquals(3.146471501636213e305, Hypergeometric.oneFOne(1.0, 2.0, 710.0), 4e293);
+        assertEquals(-746.0, Hypergeometric.logOneFOne(1.0, 1.0, -746.0));
+        double[] error = new double[1];
+        assertEquals(Math.exp(-120.0), Hypergeometric.pFq(new double[]{1.0}, new double[]{1.0}, -120.0, error));
+        assertTrue(error[0] > 0.0);
+    }
+
+    @Test
+    void twoFTwoRecoversFromAlternatingCancellation() {
+        double[] upper = {4.25, 1.25}, lower = {-2.5, 2.5}, err = new double[1];
+        double expected = 0.00846819618211037;
+        assertEquals(expected, Hypergeometric.pFq(upper, lower, -12.0), 1e-16);
+        assertEquals(expected, Hypergeometric.pFq(upper, lower, -12.0, err), 1e-16);
+        assertTrue(err[0] > 0.0);
+    }
+
+    @Test
+    void scratchSurvivesPfqFailuresAndChangingCrossoverCounts() {
+        var scratch = new Hypergeometric.Scratch();
+        double[] upper = {0.75, 1.25};
+        double[] lower = {-2.5, 2.5};
+        double[] error = new double[1];
+        double expected = Hypergeometric.pFq(upper, lower, 2.0, error);
+        double expectedError = error[0];
+        assertThrows(IllegalArgumentException.class, () -> Hypergeometric.pFq(scratch, upper,
+            new double[] {1, 2, 3, 4, 5, 6}, 0.5, error));
+        assertEquals(Hypergeometric.pFq(new double[] {-80.5}, new double[] {-120.5}, 2.5),
+            Hypergeometric.pFq(scratch, new double[] {-80.5}, new double[] {-120.5}, 2.5, error));
+        assertEquals(expected, Hypergeometric.pFq(scratch, upper, lower, 2.0, error));
+        assertEquals(expectedError, error[0]);
+        assertEquals(expected, Hypergeometric.pFq(scratch, upper, lower, 2.0));
+    }
+
     @Test
     void oneFZeroMatchesClosedFormAndPolynomialCases() {
         assertClose(Math.pow(1.0 - 0.25, -0.75), Hypergeometric.oneFZero(0.75, 0.25), 1.0e-15);
@@ -194,7 +252,7 @@ class HypergeometricTest {
     void oneFOneMatchesNegativeBBoostRegions() {
         assertClose(1.0011898953675544, Hypergeometric.oneFOne(0.01, -20.5, -40.0), 5.0e-12);
         assertClose(1.0072994558266608, Hypergeometric.oneFOne(0.01, -80.5, -120.0), 5.0e-12);
-        assertClose(0.9966772438212735, Hypergeometric.oneFOne(0.01, -50.5, 20.0), 5.0e-12);
+        assertClose(-10438379.03930562, Hypergeometric.oneFOne(0.01, -50.5, 20.0), 5.0e-12);
         assertClose(-1.2015602740428710e10, Hypergeometric.oneFOne(0.01, -80.5, 30.0), 1.0e-10);
         assertClose(-2.9505422636153340e8, Hypergeometric.oneFOne(0.01, -120.5, 40.0), 1.0e-10);
         assertClose(2.4949526375748996, Hypergeometric.oneFOne(-20.5, -55.25, 2.5), 5.0e-12);

@@ -1,10 +1,12 @@
 package com.curioloop.yum4j.math;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
+
 import static com.curioloop.yum4j.math.Commons.factorial;
 import static com.curioloop.yum4j.math.Gamma.completeExtended;
 import static com.curioloop.yum4j.math.Gamma.logAbsExtended;
 import static com.curioloop.yum4j.math.Gamma.signExtended;
-import static com.curioloop.yum4j.math.Commons.isInteger;
 import static com.curioloop.yum4j.math.Commons.sameParameter;
 import static com.curioloop.yum4j.math.Commons.validateFinite;
 import static com.curioloop.yum4j.math.Commons.validateHolder;
@@ -28,7 +30,9 @@ import static com.curioloop.yum4j.math.Commons.validateHolder;
  * {@code hypergeometric_1F0.hpp}, {@code hypergeometric_0F1.hpp},
  * {@code hypergeometric_1F1.hpp}, {@code hypergeometric_2F0.hpp}, and
  * {@code hypergeometric_pFq.hpp} entry points, while internal route precedence for the real scalar
- * {@code 1F1} core tracks Boost's live detail selector taxonomy rather than a repo-local abstraction.
+ * {@code 1F1} core tracks Boost's live detail selector taxonomy. Near poles and in regions where
+ * a recurrence can miss a second series peak, a scaled sum with a cancellation check takes
+ * precedence. Ill-conditioned sums use bounded adaptive decimal precision.
  * The implementation uses the exact closed form for {@code 1F0}, a Bessel-based identity for positive-argument {@code 0F1}, the symmetric
  * {@code 1F1(a;2a;z)} modified-Bessel identity on the positive real branch, and compensated
  * power-series summation for the remaining convergent entire-series branches. The current {@code 2F0}
@@ -79,6 +83,7 @@ public final class Hypergeometric {
     private static final int ONE_F_ONE_ROUTE_LARGE_ABZ = 11;
     private static final int ONE_F_ONE_ROUTE_CHECKED_SERIES = 12;
     private static final int ONE_F_ONE_ROUTE_GENERIC_SERIES = 13;
+    private static final int ONE_F_ONE_ROUTE_GUARDED = 14;
     private static final String[] ONE_F_ONE_ROUTE_NAMES = {
         null,
         "exact-or-terminating",
@@ -93,7 +98,8 @@ public final class Hypergeometric {
         "alt-13.3.6",
         "large-abz",
         "checked-series",
-        "generic-series"
+        "generic-series",
+        "guarded-series"
     };
     private static final String ONE_F_ONE_RECURRENCE_RATIO_CONTEXT = "oneFOne recurrence ratio";
     private static final int PFQ_ROUTE_ONE_F_ZERO_EXTERIOR_SPECIAL_CASE = 1;
@@ -122,6 +128,23 @@ public final class Hypergeometric {
     };
 
     private Hypergeometric() {
+    }
+
+    /**
+     * Reusable buffers for 1F1 and pFq. Use one instance per thread.
+     * No reset is needed between calls, even after an exception.
+     * Passing null uses call-local buffers instead.
+     */
+    public static final class Scratch {
+        private double[] bessel;
+        private final double[] upper = new double[1];
+        private final double[] lower = new double[1];
+        private final int[] crossovers = new int[BOOST_PUBLIC_PFQ_MAX_B_TERMS];
+
+        private double[] besselCache() {
+            if (bessel == null) bessel = new double[ONE_F_ONE_SERIES_CACHE_SIZE];
+            return bessel;
+        }
     }
 
     private static boolean hasRealRoute(double value) {
@@ -218,11 +241,16 @@ public final class Hypergeometric {
      * @return {@code 1F1(a;b;z)}
      */
     public static double oneFOne(double a, double b, double z) {
+        return oneFOne(a, b, z, null);
+    }
+
+    /** As {@link #oneFOne(double, double, double)}, reusing caller-owned scratch. */
+    public static double oneFOne(double a, double b, double z, Scratch scratch) {
         validateFinite(a, "oneFOne: a");
         validateFinite(b, "oneFOne: b");
         validateFinite(z, "oneFOne: z");
 
-        return oneFOneImpl(a, b, z);
+        return oneFOneImpl(a, b, z, scratch);
     }
 
     /**
@@ -234,11 +262,16 @@ public final class Hypergeometric {
      * @return regularized {@code 1F1(a;b;z)}
      */
     public static double oneFOneRegularized(double a, double b, double z) {
+        return oneFOneRegularized(a, b, z, null);
+    }
+
+    /** As {@link #oneFOneRegularized(double, double, double)}, reusing caller-owned scratch. */
+    public static double oneFOneRegularized(double a, double b, double z, Scratch scratch) {
         validateFinite(a, "oneFOneRegularized: a");
         validateFinite(b, "oneFOneRegularized: b");
         validateFinite(z, "oneFOneRegularized: z");
 
-        DoubleI signedLog = logOneFOneSignedImpl(a, b, z);
+        DoubleI signedLog = logOneFOneSignedImpl(a, b, z, scratch);
         return signedExp(signedLog.value() - logAbsExtended(b), signedLog.sign() * signExtended(b));
     }
 
@@ -251,7 +284,12 @@ public final class Hypergeometric {
      * @return {@code log(abs(1F1(a;b;z)))}
      */
     public static double logOneFOne(double a, double b, double z) {
-        return logOneFOneSigned(a, b, z).value();
+        return logOneFOne(a, b, z, null);
+    }
+
+    /** As {@link #logOneFOne(double, double, double)}, reusing caller-owned scratch. */
+    public static double logOneFOne(double a, double b, double z, Scratch scratch) {
+        return logOneFOneSigned(a, b, z, scratch).value();
     }
 
     /**
@@ -263,35 +301,44 @@ public final class Hypergeometric {
      * @return {@link DoubleI} containing {@code (log(abs(1F1(a;b;z))), sign(1F1(a;b;z)))}
      */
     public static DoubleI logOneFOneSigned(double a, double b, double z) {
+        return logOneFOneSigned(a, b, z, null);
+    }
+
+    /** As {@link #logOneFOneSigned(double, double, double)}, reusing caller-owned scratch. */
+    public static DoubleI logOneFOneSigned(double a, double b, double z, Scratch scratch) {
         validateFinite(a, "logOneFOne: a");
         validateFinite(b, "logOneFOne: b");
         validateFinite(z, "logOneFOne: z");
 
-        return logOneFOneSignedImpl(a, b, z);
+        return logOneFOneSignedImpl(a, b, z, scratch);
     }
 
-    private static double oneFOneImpl(double a, double b, double z) {
-        return oneFOneRouted(a, b, z).value();
+    private static double oneFOneImpl(double a, double b, double z, Scratch scratch) {
+        return oneFOneRouted(a, b, z, scratch).value();
     }
 
     static String debugOneFOneRealRoute(double a, double b, double z) {
-        return decodeOneFOneRealRoute(oneFOneRouted(a, b, z)._2());
+        return decodeOneFOneRealRoute(oneFOneRouted(a, b, z, null)._2());
     }
 
-    private static DoubleI oneFOneRouted(double a, double b, double z) {
+    private static DoubleI oneFOneRouted(double a, double b, double z, Scratch scratch) {
         validateOneFOneParameters(a, b);
 
-        double routed = oneFOneExactOrTerminating(a, b, z);
+        if (a != 0.0 && a != -1.0 && z != 0.0 && a != b && (nearNegativeInteger(a) || nearNegativeInteger(b))) {
+            return new DoubleI(guardedOneFOne(a, b, z).value(), ONE_F_ONE_ROUTE_GUARDED);
+        }
+
+        double routed = oneFOneExactOrTerminating(a, b, z, scratch);
         if (hasRealRoute(routed)) {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_EXACT);
         }
 
-        routed = oneFOneAs1336NegativeZRoute(a, b, z);
+        routed = oneFOneAs1336NegativeZRoute(a, b, z, scratch);
         if (hasRealRoute(routed)) {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_PRE_13_3_6);
         }
 
-        routed = oneFOneSmallANegativeBByRatioRoute(a, b, z);
+        routed = oneFOneSmallANegativeBByRatioRoute(a, b, z, scratch);
         if (hasRealRoute(routed)) {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_SMALL_A_NEGATIVE_B);
         }
@@ -306,26 +353,26 @@ public final class Hypergeometric {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_RATIONAL);
         }
 
-        DoubleI negativeZRoute = oneFOneNegativeZRoute(a, b, z);
+        DoubleI negativeZRoute = oneFOneNegativeZRoute(a, b, z, scratch);
         if (hasRealRoute(negativeZRoute.value())) {
             return negativeZRoute;
         }
 
         if (isOneFOneSeriesDivergent(a, b, z) && isNegativeInteger(a) && -a < BOOST_PUBLIC_PFQ_MAX_SERIES_ITERATIONS) {
-            return new DoubleI(oneFOneBackwardRecurrenceForNegativeA(a, b, z), ONE_F_ONE_ROUTE_DIVERGENT);
+            return new DoubleI(oneFOneBackwardRecurrenceForNegativeA(a, b, z, scratch), ONE_F_ONE_ROUTE_DIVERGENT);
         }
 
-        routed = oneFOneTricomiRoute(a, b, z);
+        routed = oneFOneTricomiRoute(a, b, z, scratch);
         if (hasRealRoute(routed)) {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_TRICOMI);
         }
 
-        routed = oneFOneDivergentFallbackRoute(a, b, z);
+        routed = oneFOneDivergentFallbackRoute(a, b, z, scratch);
         if (hasRealRoute(routed)) {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_DIVERGENT);
         }
 
-        routed = oneFOneAs1336PositiveZRoute(a, b, z);
+        routed = oneFOneAs1336PositiveZRoute(a, b, z, scratch);
         if (hasRealRoute(routed)) {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_ALT_13_3_6);
         }
@@ -335,7 +382,7 @@ public final class Hypergeometric {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_LARGE_ABZ);
         }
 
-        routed = oneFOneCheckedSeriesRoute(a, b, z);
+        routed = oneFOneCheckedSeriesRoute(a, b, z, scratch);
         if (hasRealRoute(routed)) {
             return new DoubleI(routed, ONE_F_ONE_ROUTE_CHECKED_SERIES);
         }
@@ -343,37 +390,37 @@ public final class Hypergeometric {
         return new DoubleI(oneFOneSeries(a, b, z), ONE_F_ONE_ROUTE_GENERIC_SERIES);
     }
 
-    private static double oneFOneExactOrTerminating(double a, double b, double z) {
+    private static double oneFOneExactOrTerminating(double a, double b, double z, Scratch scratch) {
         if (a == 0.0 || z == 0.0) {
             return 1.0;
         }
         double bMinusA = b - a;
-        if (sameParameter(a, -1.0)) {
+        if (a == -1.0) {
             double result = 1.0 - z / b;
             if (Math.abs(result) < 0.5) {
                 result = (b - z) / b;
             }
             return result;
         }
-        if (sameParameter(a, b)) {
+        if (a == b) {
             if (isNegativeInteger(a)) {
                 if (a < -20.0 && z > 0.0 && z < 1.0) {
                     return scaleByExp(Gamma.gammaQ(1.0 - a, z), z);
                 }
-                return oneFOneCheckedSeries(a, b, z);
+                return oneFOneCheckedSeries(a, b, z, scratch);
             }
             return Math.exp(z);
         }
-        if (sameParameter(bMinusA, -1.0) && Math.abs(a) > 0.5) {
+        if (bMinusA == -1.0 && b + 1.0 == a && Math.abs(a) > 0.5) {
             if (isNegativeInteger(a) && a > -50.0) {
                 return oneFOneSeries(a, b, z);
             }
             return scaleByExp((b + z) / b, z);
         }
-        if (sameParameter(a, 1.0) && sameParameter(b, 2.0)) {
-            return Math.expm1(z) / z;
+        if (a == 1.0 && b == 2.0) {
+            return z > LOG_MAX_VALUE ? Math.exp(z - Math.log(z)) : Math.expm1(z) / z;
         }
-        if (z > 0.0 && sameParameter(b, 2.0 * a) && !isOneFOneLargeAbzRegion(a, b, z)) {
+        if (z > 0.0 && b == 2.0 * a && !isOneFOneLargeAbzRegion(a, b, z)) {
             return oneFOneDoubleUpper(a, z);
         }
         if (bMinusA == b && Math.abs(z / b) < Math.ulp(1.0)) {
@@ -382,12 +429,12 @@ public final class Hypergeometric {
         return NO_REAL_ROUTE;
     }
 
-    private static DoubleI oneFOneNegativeZRoute(double a, double b, double z) {
+    private static DoubleI oneFOneNegativeZRoute(double a, double b, double z, Scratch scratch) {
         if (!needKummerReflection(a, b, z)) {
             return new DoubleI(NO_REAL_ROUTE, 0);
         }
 
-        if (sameParameter(a, 1.0)) {
+        if (a == 1.0) {
             return new DoubleI(oneFOnePade(b, z), ONE_F_ONE_ROUTE_PADE);
         }
 
@@ -395,10 +442,23 @@ public final class Hypergeometric {
             if (a > -50.0) {
                 return new DoubleI(oneFOneSeries(a, b, z), ONE_F_ONE_ROUTE_GENERIC_SERIES);
             }
-            return oneFOneRouted(a, oneFOneFloatNextLowerParameter(b), z);
+            return oneFOneRouted(a, oneFOneFloatNextLowerParameter(b), z, scratch);
         }
 
-        return new DoubleI(scaleByExp(oneFOneImpl(b - a, b, -z), z), ONE_F_ONE_ROUTE_KUMMER);
+        double upper = b - a;
+        if (isNonPositiveInteger(upper) && upper + a != b) {
+            return new DoubleI(guardedOneFOne(a, b, z).value(), ONE_F_ONE_ROUTE_GUARDED);
+        }
+        double reflected = oneFOneImpl(upper, b, -z, scratch);
+        if (!Double.isFinite(reflected)) {
+            // Combine the exponents before rounding the reflected value to double.
+            DoubleI log = kummerLogSigned(a, b, z, scratch);
+            if (Double.isFinite(log.value())) {
+                return new DoubleI(signedExp(log.value(), log.sign()), ONE_F_ONE_ROUTE_KUMMER);
+            }
+            return new DoubleI(guardedOneFOne(a, b, z).value(), ONE_F_ONE_ROUTE_GUARDED);
+        }
+        return new DoubleI(scaleByExp(reflected, z), ONE_F_ONE_ROUTE_KUMMER);
     }
 
     private static double oneFOneSmallRatioRoute(double a, double b, double z) {
@@ -408,45 +468,47 @@ public final class Hypergeometric {
         return NO_REAL_ROUTE;
     }
 
-    private static double oneFOneAs1336NegativeZRoute(double a, double b, double z) {
+    private static double oneFOneAs1336NegativeZRoute(double a, double b, double z, Scratch scratch) {
         if (z >= 0.0 || !isOneFOneAs1336Region(a, b, z)) {
             return NO_REAL_ROUTE;
         }
 
         try {
-            return oneFOneAs1336(b - a, b, -z, a, z);
+            return oneFOneAs1336(b - a, b, -z, a, z, scratch);
         } catch (ArithmeticException | IllegalStateException ignored) {
             return NO_REAL_ROUTE;
         }
     }
 
-    private static double oneFOneSmallANegativeBByRatioRoute(double a, double b, double z) {
+    private static double oneFOneSmallANegativeBByRatioRoute(double a, double b, double z, Scratch scratch) {
         if (!(z < 0.0) || !(b < 0.0) || !(Math.abs(a) < 1.0e-2)) {
             return NO_REAL_ROUTE;
         }
 
-        if (sameParameter(b - Math.ceil(b), a)) {
-            return scaleByExp(oneFOneImpl(b - a, b, -z), z);
+        if (b < -1.0 && Math.abs(z) < MAX_SERIES_ITERATIONS / 4 && -b < MAX_SERIES_ITERATIONS / 4) {
+            // A&S 13.3.6 can cancel almost completely here, even when its last
+            // term looks negligible. The reflected series is usually one-signed.
+            return guardedOneFOne(a, b, z).value();
         }
         if (b < -1.0 && maxBForOneFOneSmallANegativeBByRatio(z) < b) {
             try {
-                return oneFOneSmallANegativeBByRatio(a, b, z);
+                return oneFOneSmallANegativeBByRatio(a, b, z, scratch);
             } catch (IllegalStateException ignored) {
                 return NO_REAL_ROUTE;
             }
         }
         if (b > -1.0 && b < -0.5) {
             try {
-                double first = oneFOneImpl(a, b + 2.0, z);
-                double second = oneFOneImpl(a, b + 1.0, z);
-                return Recurrences.oneFOneApplyBackwardOnSmallB(a, b, z, 1, first, second, null, null);
+                double first = oneFOneImpl(a, b + 2.0, z, scratch);
+                double second = oneFOneImpl(a, b + 1.0, z, scratch);
+                return Recurrences.oneFOneBackwardSmallBStep(a, b, z, first, second);
             } catch (IllegalStateException ignored) {
                 return NO_REAL_ROUTE;
             }
         }
 
         try {
-            return oneFOneAs1336(b - a, b, -z, a, z);
+            return oneFOneAs1336(b - a, b, -z, a, z, scratch);
         } catch (ArithmeticException | IllegalStateException ignored) {
             return NO_REAL_ROUTE;
         }
@@ -456,7 +518,7 @@ public final class Hypergeometric {
         return tryOneFOneAsymptotic(a, b, z);
     }
 
-    private static double oneFOneTricomiRoute(double a, double b, double z) {
+    private static double oneFOneTricomiRoute(double a, double b, double z, Scratch scratch) {
         if (!isOneFOneSeriesDivergent(a, b, z)) {
             return NO_REAL_ROUTE;
         }
@@ -464,7 +526,7 @@ public final class Hypergeometric {
             double zLimit = Math.abs((2.0 * a - b) / Math.sqrt(Math.abs(a)));
             if (z < zLimit && isOneFOneTricomiViablePositiveB(a, b, z)) {
                 try {
-                    return oneFOneTricomi(a, b, z);
+                    return oneFOneTricomi(a, b, z, scratch);
                 } catch (IllegalStateException ignored) {
                     return NO_REAL_ROUTE;
                 }
@@ -480,7 +542,7 @@ public final class Hypergeometric {
                 boolean preferFallback = ((a < b) && (z > -b)) || (z > zLimit);
                 if (!preferFallback || b > -1.0) {
                     try {
-                        return oneFOneTricomi(a, b, z);
+                        return oneFOneTricomi(a, b, z, scratch);
                     } catch (IllegalStateException ignored) {
                         return NO_REAL_ROUTE;
                     }
@@ -490,48 +552,52 @@ public final class Hypergeometric {
         return NO_REAL_ROUTE;
     }
 
-    private static double oneFOneDivergentFallbackRoute(double a, double b, double z) {
+    private static double oneFOneDivergentFallbackRoute(double a, double b, double z, Scratch scratch) {
         if (!isOneFOneSeriesDivergent(a, b, z)) {
             return NO_REAL_ROUTE;
         }
-        return oneFOneDifficultRegionRoute(a, b, z);
+        return oneFOneDifficultRegionRoute(a, b, z, scratch);
     }
 
-    private static double oneFOneAs1336PositiveZRoute(double a, double b, double z) {
+    private static double oneFOneAs1336PositiveZRoute(double a, double b, double z, Scratch scratch) {
         if (!isOneFOneAs1336Region(b - a, b, -z)) {
             return NO_REAL_ROUTE;
         }
 
         try {
-            return oneFOneAs1336(a, b, z, b - a, 0.0);
+            return oneFOneAs1336(a, b, z, b - a, 0.0, scratch);
         } catch (ArithmeticException | IllegalStateException ignored) {
             return NO_REAL_ROUTE;
         }
     }
 
-    private static double oneFOneDifficultRegionRoute(double a, double b, double z) {
+    private static double oneFOneDifficultRegionRoute(double a, double b, double z, Scratch scratch) {
         if (a > 0.0 && b < 0.0 && z > 0.0) {
+            // A minimal-solution recurrence can omit the second peak beyond -b.
+            if (z - b < MAX_SERIES_ITERATIONS / 4 && a < MAX_SERIES_ITERATIONS / 4) {
+                return guardedOneFOne(a, b, z).value();
+            }
             int domain = oneFOneNegativeBRecurrenceRegion(a, b, z);
             if (domain < 0) {
                 try {
-                    return oneFOneFromFunctionRatioNegativeB(a, b, z);
+                    return oneFOneFromFunctionRatioNegativeB(a, b, z, scratch);
                 } catch (IllegalStateException ignored) {
                 }
             } else if (domain > 0) {
                 try {
-                    return oneFOneFromFunctionRatioNegativeBForwards(a, b, z);
+                    return oneFOneFromFunctionRatioNegativeBForwards(a, b, z, scratch);
                 } catch (IllegalStateException ignored) {
                 }
             }
         }
         if (canUseOneFOneNegativeBPositiveZRecurrence(a, b, z)) {
             try {
-                return oneFOneBackwardsRecursionOnBForNegativeA(a, b, z);
+                return oneFOneBackwardsRecursionOnBForNegativeA(a, b, z, scratch);
             } catch (IllegalStateException ignored) {
             }
         }
         if (a < 0.0 || b < 0.0) {
-            return oneFOneDivergentFallback(a, b, z);
+            return oneFOneDivergentFallback(a, b, z, scratch);
         }
         return NO_REAL_ROUTE;
     }
@@ -543,11 +609,11 @@ public final class Hypergeometric {
         return tryOneFOneLargeSeries(a, b, z);
     }
 
-    private static double oneFOneCheckedSeriesRoute(double a, double b, double z) {
+    private static double oneFOneCheckedSeriesRoute(double a, double b, double z, Scratch scratch) {
         if (b >= 0.0) {
             return NO_REAL_ROUTE;
         }
-        return oneFOneCheckedSeries(a, b, z);
+        return oneFOneCheckedSeries(a, b, z, scratch);
     }
 
     private static double tryOneFOneAsymptotic(double a, double b, double z) {
@@ -605,9 +671,8 @@ public final class Hypergeometric {
             if (aShift == 1) {
                 value = next;
             } else {
-                long[] logScaling = new long[1];
-                value = Recurrences.oneFOneApplyForwardOnA(1.0, bLocal, z, aShift - 1, value, next, logScaling, null);
-                value = scaleByExp(value, logScaling[0]);
+                var pair = Recurrences.oneFOneApplyForwardOnA(1.0, bLocal, z, aShift - 1, value, next);
+                value = scaleByExp(pair.value(), pair.logScale());
             }
             return oneFOneShiftOnB(value, a, bLocal, z, bShift);
         }
@@ -636,9 +701,8 @@ public final class Hypergeometric {
             return next;
         }
 
-        long[] logScaling = new long[1];
-        double shifted = Recurrences.oneFOneApplyForwardOnA(aLocal + 1.0, bLocal, z, aShift - 1, value, next, logScaling, null);
-        return scaleByExp(shifted, logScaling[0]);
+        var shifted = Recurrences.oneFOneApplyForwardOnA(aLocal + 1.0, bLocal, z, aShift - 1, value, next);
+        return scaleByExp(shifted.value(), shifted.logScale());
     }
 
     private static double oneFOneShiftOnB(double value, double a, double bLocal, double z, int bShift) {
@@ -666,23 +730,22 @@ public final class Hypergeometric {
             return previous;
         }
 
-        long[] logScaling = new long[1];
-        double shifted = Recurrences.oneFOneApplyBackwardOnB(a, bLocal - 1.0, z, -(bShift + 1), value, previous, logScaling, null);
-        return scaleByExp(shifted, logScaling[0]);
+        var shifted = Recurrences.oneFOneApplyBackwardOnB(a, bLocal - 1.0, z, -(bShift + 1), value, previous);
+        return scaleByExp(shifted.value(), shifted.logScale());
     }
 
-    private static double oneFOneDivergentFallback(double a, double b, double z) {
+    private static double oneFOneDivergentFallback(double a, double b, double z, Scratch scratch) {
         if (b > 0.0) {
             if (z < b) {
-                return oneFOneBackwardRecurrenceForNegativeA(a, b, z);
+                return oneFOneBackwardRecurrenceForNegativeA(a, b, z, scratch);
             }
-            return oneFOneBackwardsRecursionOnBForNegativeA(a, b, z);
+            return oneFOneBackwardsRecursionOnBForNegativeA(a, b, z, scratch);
         }
         if (b < 0.0) {
             if (a < 0.0) {
                 if (canUseOneFOneFromFunctionRatioNegativeAb(a, b, z)) {
                     try {
-                        return oneFOneFromFunctionRatioNegativeAb(a, b, z);
+                        return oneFOneFromFunctionRatioNegativeAb(a, b, z, scratch);
                     } catch (IllegalStateException ignored) {
                     }
                 }
@@ -692,7 +755,7 @@ public final class Hypergeometric {
                     double square = 4.0 * a * z + b * b - 2.0 * b * z + z * z;
                     double iterationsToConvergence = square > 0.0 ? 0.5 * (-Math.sqrt(square) - b + z) : -a - b;
                     if (Math.max(a, b) + iterationsToConvergence > -300.0 || a < b) {
-                        return oneFOneBackwardsRecursionOnBForNegativeA(a, b, z);
+                        return oneFOneBackwardsRecursionOnBForNegativeA(a, b, z, scratch);
                     }
                 }
             }
@@ -700,7 +763,7 @@ public final class Hypergeometric {
         return oneFOneSeries(a, b, z);
     }
 
-    private static double oneFOneTricomi(double a, double b, double z) {
+    private static double oneFOneTricomi(double a, double b, double z, Scratch scratch) {
         if (sameParameter(b, 2.0 * a)) {
             throw new IllegalStateException("oneFOne Tricomi is unavailable when b = 2a: a=" + a + ", b=" + b + ", z=" + z);
         }
@@ -713,7 +776,7 @@ public final class Hypergeometric {
 
         try {
             prefix = completeExtended(b) * Math.exp(0.5 * z);
-            if (prefix == 0.0 || !Double.isFinite(prefix)) {
+            if (Math.abs(prefix) < Double.MIN_NORMAL || !Double.isFinite(prefix)) {
                 useLogPrefix = true;
             }
         } catch (ArithmeticException ex) {
@@ -728,7 +791,7 @@ public final class Hypergeometric {
             prefixSign = signExtended(b);
         }
 
-        double[] besselCache = new double[ONE_F_ONE_SERIES_CACHE_SIZE];
+        double[] besselCache = scratch == null ? new double[ONE_F_ONE_SERIES_CACHE_SIZE] : scratch.besselCache();
         double aMinus2 = 1.0;
         double aMinus1 = 0.0;
         double aTerm = 0.5 * b;
@@ -766,14 +829,6 @@ public final class Hypergeometric {
             logScale += integralScale;
             term = Math.exp(termLog - integralScale);
         }
-        cacheOffset = refillOneFOneTricomiCache(
-            besselCache,
-            bMinus1PlusN,
-            besselArg,
-            besselRoot,
-            besselX,
-            cacheOffset
-        );
         totalScale += logScale;
 
         double sum = 0.0;
@@ -782,10 +837,24 @@ public final class Hypergeometric {
         boolean converged = false;
 
         for (int iteration = 0; iteration < MAX_SERIES_ITERATIONS; iteration++) {
-            if (seriesN - 2 - cacheOffset >= ONE_F_ONE_SERIES_CACHE_SIZE) {
+            int index = seriesN - 2;
+            // Negative J orders use an expensive independent J evaluation per pair.
+            // Generate just the pairs consumed before convergence, unless normalization
+            // of the whole block is required. Keep the seed in the last slot for fallback.
+            if (cacheOffset < 0 && index < ONE_F_ONE_SERIES_CACHE_SIZE && besselArg > 0.0
+                && b - 1.0 + index < -SERIES_EPSILON) {
+                double previous = besselCache[index == 0 ? ONE_F_ONE_SERIES_CACHE_SIZE - 1 : index - 1];
+                fillNegativeJPair(besselCache, index, b - 1.0 + index, besselRoot, besselX, previous);
+                if (index == 0 && (!Double.isFinite(besselCache[0]) || Math.abs(besselCache[0] / previous) > 5.0)) {
+                    cacheOffset = refillOneFOneTricomiCache(besselCache, bMinus1PlusN, besselArg,
+                        besselRoot, besselX, cacheOffset);
+                } else if (index == ONE_F_ONE_SERIES_CACHE_SIZE - 2) {
+                    cacheOffset = 0;
+                }
+            } else if (cacheOffset < 0 || index - cacheOffset >= ONE_F_ONE_SERIES_CACHE_SIZE) {
                 cacheOffset = refillOneFOneTricomiCache(
                     besselCache,
-                    bMinus1PlusN,
+                    cacheOffset < 0 ? b - 1.0 : bMinus1PlusN,
                     besselArg,
                     besselRoot,
                     besselX,
@@ -793,7 +862,8 @@ public final class Hypergeometric {
                 );
             }
 
-            double contribution = aMinus2 * term * besselCache[seriesN - 2 - cacheOffset];
+            int pair = index - Math.max(0, cacheOffset);
+            double contribution = aMinus2 * term * besselCache[pair];
             term *= mult;
             seriesN += 1;
             double nextA = ((bMinus1PlusN + 2.0) * aMinus1 + twoAMinusB * aMinus2) / seriesN;
@@ -803,17 +873,7 @@ public final class Hypergeometric {
             aTerm = nextA;
 
             if (aMinus2 != 0.0) {
-                if (seriesN - 2 - cacheOffset >= ONE_F_ONE_SERIES_CACHE_SIZE) {
-                    cacheOffset = refillOneFOneTricomiCache(
-                        besselCache,
-                        bMinus1PlusN,
-                        besselArg,
-                        besselRoot,
-                        besselX,
-                        cacheOffset
-                    );
-                }
-                contribution += aMinus2 * term * besselCache[seriesN - 2 - cacheOffset];
+                contribution += aMinus2 * term * besselCache[pair + 1];
             }
 
             term *= mult;
@@ -836,7 +896,8 @@ public final class Hypergeometric {
             if (sum == 0.0 || !Double.isFinite(sum)) {
                 throw new IllegalStateException("oneFOne Tricomi series produced a non-finite partial sum for a=" + a + ", b=" + b + ", z=" + z);
             }
-            if (Math.abs(contribution) <= Math.max(1.0, Math.abs(sum)) * SERIES_EPSILON) {
+            // The unscaled Bessel sum can be tiny even when M is of order one.
+            if (Math.abs(contribution) <= Math.abs(sum) * SERIES_EPSILON) {
                 converged = true;
                 break;
             }
@@ -940,22 +1001,27 @@ public final class Hypergeometric {
      * @return {@code pFq(a;b;z)}
      */
     public static double pFq(double[] upperParameters, double[] lowerParameters, double z) {
+        return pFq(null, upperParameters, lowerParameters, z);
+    }
+
+    /** As {@link #pFq(double[], double[], double)}, reusing caller-owned scratch. */
+    public static double pFq(Scratch scratch, double[] upperParameters, double[] lowerParameters, double z) {
         validateParameterArray(upperParameters, "pFq: upperParameters");
         validateParameterArray(lowerParameters, "pFq: lowerParameters");
         validateFinite(z, "pFq: z");
 
-        PFQ oneFZeroSpecialCase = tryPFqOneFZeroSpecialCase(upperParameters, lowerParameters, z);
+        PFQ oneFZeroSpecialCase = tryPFqOneFZeroSpecialCase(upperParameters, lowerParameters, z, scratch);
         if (oneFZeroSpecialCase != null) {
             return oneFZeroSpecialCase.value();
         }
 
-        double delegated = tryPFqNamedFamilyDelegation(upperParameters, lowerParameters, z);
+        double delegated = tryPFqNamedFamilyDelegation(upperParameters, lowerParameters, z, scratch);
         if (hasRealRoute(delegated)) {
             return delegated;
         }
 
         validatePFqCheckedSeriesPublicSurface(upperParameters, lowerParameters, z);
-        return pFqSeries(upperParameters, lowerParameters, z, terminatingDegree(upperParameters));
+        return checkedPFqValue(upperParameters, lowerParameters, z, scratch, null);
     }
 
     /**
@@ -965,7 +1031,8 @@ public final class Hypergeometric {
     * <p>When the generic parameter shape matches Boost-grounded direct named families
     * ({@code 1F0}, {@code 0F1}, or {@code 1F1}) inside the existing accept domain, the returned
     * value follows the direct named-family API, while the absolute-error estimate remains anchored
-    * to the shared generic checked-series kernel.
+    * to the shared generic checked-series kernel. If that kernel loses all digits for a delegated
+    * {@code 1F1}, the estimate is positive infinity rather than discarding the named result.
      *
      * @param upperParameters upper parameters {@code a_i}
      * @param lowerParameters lower parameters {@code b_j}
@@ -974,12 +1041,18 @@ public final class Hypergeometric {
      * @return {@code pFq(a;b;z)}
      */
     public static double pFq(double[] upperParameters, double[] lowerParameters, double z, double[] absErrorHolder) {
+        return pFq(null, upperParameters, lowerParameters, z, absErrorHolder);
+    }
+
+    /** As {@link #pFq(double[], double[], double, double[])}, reusing caller-owned scratch. */
+    public static double pFq(Scratch scratch, double[] upperParameters, double[] lowerParameters,
+                             double z, double[] absErrorHolder) {
         validateParameterArray(upperParameters, "pFq: upperParameters");
         validateParameterArray(lowerParameters, "pFq: lowerParameters");
         validateFinite(z, "pFq: z");
         validateHolder(absErrorHolder, "pFq: absErrorHolder");
 
-        PFQ oneFZeroSpecialCase = tryPFqOneFZeroSpecialCase(upperParameters, lowerParameters, z);
+        PFQ oneFZeroSpecialCase = tryPFqOneFZeroSpecialCase(upperParameters, lowerParameters, z, scratch);
         if (oneFZeroSpecialCase != null) {
             if (absErrorHolder != null) {
                 absErrorHolder[0] = oneFZeroSpecialCase.absErrorEstimate();
@@ -988,15 +1061,22 @@ public final class Hypergeometric {
         }
 
         validatePFqCheckedSeriesPublicSurface(upperParameters, lowerParameters, z);
-        double delegated = tryPFqNamedFamilyDelegation(upperParameters, lowerParameters, z);
-        PFQ result = pFqCheckedSeries(upperParameters, lowerParameters, z);
+        double delegated = tryPFqNamedFamilyDelegation(upperParameters, lowerParameters, z, scratch);
+        if (!hasRealRoute(delegated)) {
+            return checkedPFqValue(upperParameters, lowerParameters, z, scratch, absErrorHolder);
+        }
         if (absErrorHolder != null) {
-            absErrorHolder[0] = result.absErrorEstimate();
+            try {
+                absErrorHolder[0] = pFqCheckedSeries(upperParameters, lowerParameters, z, scratch).absErrorEstimate();
+            } catch (IllegalStateException failure) {
+                if (upperParameters.length != 1 || lowerParameters.length != 1) {
+                    throw failure;
+                }
+                // A failed direct sum cannot estimate the error of the stable named route.
+                absErrorHolder[0] = Double.POSITIVE_INFINITY;
+            }
         }
-        if (hasRealRoute(delegated)) {
-            return delegated;
-        }
-        return result.value();
+        return delegated;
     }
 
     static String debugPFqRoute(double[] upperParameters, double[] lowerParameters, double z) {
@@ -1004,7 +1084,7 @@ public final class Hypergeometric {
         validateParameterArray(lowerParameters, "debugPFqRoute: lowerParameters");
         validateFinite(z, "debugPFqRoute: z");
 
-        if (tryPFqOneFZeroSpecialCase(upperParameters, lowerParameters, z) != null) {
+        if (tryPFqOneFZeroSpecialCase(upperParameters, lowerParameters, z, null) != null) {
             return decodePFqRoute(PFQ_ROUTE_ONE_F_ZERO_EXTERIOR_SPECIAL_CASE);
         }
 
@@ -1033,6 +1113,160 @@ public final class Hypergeometric {
         }
 
         throw new IllegalStateException("zeroFOne series did not converge for b=" + b + ", z=" + z);
+    }
+
+    private static boolean nearNegativeInteger(double x) {
+        return x < 0.0 && !isInteger(x) && Math.abs(x - Math.rint(x)) < ROOT_EPSILON;
+    }
+
+    private value record ScaledSum(double sum, double exponent) {
+        double value() {
+            return exponent == 0.0 ? sum : scaleByExp(sum, exponent);
+        }
+
+        DoubleI signedLog() {
+            return DoubleI.signed(Math.log(Math.abs(sum)) + exponent, sum < 0.0 ? -1 : 1);
+        }
+    }
+
+    private static ScaledSum guardedOneFOne(double a, double b, double z) {
+        boolean reflect = z < 0.0 && !isNonPositiveInteger(b);
+        double upper = reflect ? b - a : a;
+        double x = reflect ? -z : z;
+        double exponent = reflect ? z : 0.0;
+        double term = 1.0, sum = 1.0, norm = 1.0, compensation = 0.0;
+        // A rounded b-a at a terminating parameter can erase the entire tail.
+        if (!reflect || (!nearNegativeInteger(upper) && !isNonPositiveInteger(upper))) {
+            for (int n = 0; n < MAX_SERIES_ITERATIONS; n++) {
+                if (upper + n == 0.0) {
+                    if (norm <= 128.0 * Math.abs(sum)) {
+                        return new ScaledSum(sum, exponent);
+                    }
+                    break;
+                }
+                term *= (upper + n) / (b + n) * (x / (n + 1.0));
+                if (!Double.isFinite(term) || Math.abs(term) < Double.MIN_NORMAL) {
+                    break;
+                }
+                double updated = addCompensated(sum, compensation, term);
+                compensation = updated - sum - (term - compensation);
+                sum = updated;
+                norm += Math.abs(term);
+                if (!Double.isFinite(norm)) {
+                    break;
+                }
+                if (norm > 0x1p500) {
+                    double factor = Math.exp(-320.0);
+                    term *= factor;
+                    sum *= factor;
+                    compensation *= factor;
+                    norm *= factor;
+                    exponent += 320.0;
+                }
+                if (Math.abs(term) < Math.abs(sum) * Math.ulp(1.0)
+                    && Math.abs(x) / (n + 2.0) * parameterRatioBound(upper, b, n + 1) < 0.9) {
+                    if (norm <= 128.0 * Math.abs(sum)) {
+                        return new ScaledSum(sum, exponent);
+                    }
+                    break;
+                }
+            }
+        }
+        return decimalSeries(new double[]{a}, new double[]{b}, z, reflect);
+    }
+
+    // Once the shifted denominator is positive the ratio moves monotonically
+    // towards one. Before that, even tiny terms may precede a second large peak.
+    private static double parameterRatioBound(double a, double b, int n) {
+        return b + n > 0.0
+            ? Math.max(1.0, Math.abs(a + n) / (b + n))
+            : Double.POSITIVE_INFINITY;
+    }
+
+    private static double checkedPFqValue(double[] upper, double[] lower, double z, Scratch scratch,
+                                          double[] absErrorHolder) {
+        boolean twoFTwo = upper.length == 2 && lower.length == 2;
+        PFQ result;
+        try {
+            result = pFqCheckedSeries(upper, lower, z, scratch);
+        } catch (IllegalStateException failure) {
+            if (!twoFTwo) {
+                throw failure;
+            }
+            double value = decimalSeries(upper, lower, z, false).value();
+            if (absErrorHolder != null) {
+                absErrorHolder[0] = Math.ulp(value);
+            }
+            return value;
+        }
+        if (absErrorHolder != null) {
+            absErrorHolder[0] = result.absErrorEstimate();
+        }
+        if (twoFTwo && result.rawAbsResult() > 128.0 * Math.abs(result.rawValue())) {
+            return decimalSeries(upper, lower, z, false).value();
+        }
+        return result.value();
+    }
+
+    private static int decimalOrder(BigDecimal value) {
+        return value.precision() - value.scale();
+    }
+
+    // Slow path for ill-conditioned 1F1 and 2F2 sums. Preserve the binary inputs
+    // exactly (especially their distance from a pole), and retry if cancellation
+    // consumes the guard digits rather than accepting a rounded residual.
+    private static ScaledSum decimalSeries(double[] upper, double[] lower, double z, boolean reflect) {
+        BigDecimal[] a = new BigDecimal[upper.length], b = new BigDecimal[lower.length];
+        for (int i = 0; i < upper.length; i++) {
+            b[i] = new BigDecimal(lower[i]);
+            a[i] = new BigDecimal(upper[i]);
+        }
+        if (reflect) {
+            a[0] = b[0].subtract(a[0]);
+        }
+        BigDecimal x = new BigDecimal(reflect ? -z : z);
+        for (int digits = 48; digits <= 768; digits *= 2) {
+            MathContext mc = new MathContext(digits);
+            BigDecimal term = BigDecimal.ONE, sum = BigDecimal.ONE;
+            int peak = 1;
+            for (int n = 0; ; n++) {
+                if (n == MAX_SERIES_ITERATIONS) {
+                    throw new IllegalStateException("hypergeometric decimal series exceeded the iteration budget");
+                }
+                BigDecimal index = BigDecimal.valueOf(n);
+                BigDecimal numerator = term.multiply(x, mc);
+                BigDecimal denominator = BigDecimal.valueOf(n + 1L);
+                double bound = Math.abs(z) / (n + 2.0);
+                for (int i = 0; i < a.length; i++) {
+                    numerator = numerator.multiply(a[i].add(index), mc);
+                    denominator = denominator.multiply(b[i].add(index), mc);
+                    bound *= parameterRatioBound(a[i].doubleValue(), lower[i], n + 1);
+                }
+                boolean terminated = numerator.signum() == 0;
+                if (!terminated) {
+                    if (denominator.signum() == 0) {
+                        throw new IllegalArgumentException("hypergeometric series hits a lower parameter pole");
+                    }
+                    term = numerator.divide(denominator, mc);
+                    sum = sum.add(term, mc);
+                    peak = Math.max(peak, decimalOrder(term));
+                    if (bound >= 0.9 || decimalOrder(term) > Math.max(peak - digits, decimalOrder(sum)) - 24) {
+                        continue;
+                    }
+                }
+                if (sum.signum() == 0 || peak - decimalOrder(sum) > digits - 28) {
+                    break;
+                }
+                double exponent = reflect ? z : 0.0;
+                double value = sum.doubleValue();
+                if (Double.isFinite(value) && Math.abs(value) >= Double.MIN_NORMAL) {
+                    return new ScaledSum(value, exponent);
+                }
+                int order = decimalOrder(sum);
+                return new ScaledSum(sum.scaleByPowerOfTen(-order).doubleValue(), exponent + order * Math.log(10.0));
+            }
+        }
+        throw new IllegalStateException("hypergeometric series exhausted its precision or iteration budget");
     }
 
     private static double oneFOneSeries(double a, double b, double z) {
@@ -1195,8 +1429,12 @@ public final class Hypergeometric {
         return 0;
     }
 
-    private static double oneFOneCheckedSeries(double a, double b, double z) {
-        PFQ result = pFqCheckedSeries(new double[] {a}, new double[] {b}, z);
+    private static double oneFOneCheckedSeries(double a, double b, double z, Scratch scratch) {
+        double[] upper = scratch == null ? new double[1] : scratch.upper;
+        double[] lower = scratch == null ? new double[1] : scratch.lower;
+        upper[0] = a;
+        lower[0] = b;
+        PFQ result = pFqCheckedSeries(upper, lower, z, scratch);
         if (result.rawAbsResult() * ROOT_EPSILON > Math.abs(result.rawValue())) {
             throw new IllegalStateException(
                 "oneFOne checked series lost more than half the bits to cancellation for a=" + a + ", b=" + b + ", z=" + z);
@@ -1297,15 +1535,15 @@ public final class Hypergeometric {
         return result;
     }
 
-    private static double oneFOneAs1336(double a, double b, double z, double bMinusA, double exponentShift) {
+    private static double oneFOneAs1336(double a, double b, double z, double bMinusA, double exponentShift, Scratch scratch) {
         if (!(z > 0.0)) {
             throw new IllegalStateException("oneFOne A&S 13.3.6 requires positive z: " + z);
         }
-        if (sameParameter(bMinusA, 0.0)) {
+        if (bMinusA == 0.0) {
             return scaleByExp(1.0, z + exponentShift);
         }
 
-        double[] besselCache = new double[ONE_F_ONE_SERIES_CACHE_SIZE];
+        double[] besselCache = scratch == null ? new double[ONE_F_ONE_SERIES_CACHE_SIZE] : scratch.besselCache();
         double halfZ = 0.5 * z;
         double poch1 = 2.0 * bMinusA - 1.0;
         double poch2 = bMinusA - a;
@@ -1361,7 +1599,7 @@ public final class Hypergeometric {
             compensation = updated - sum - (contribution - compensation);
             sum = updated;
 
-            if (iteration >= 4 && Math.abs(contribution) <= Math.max(1.0, Math.abs(sum)) * SERIES_EPSILON) {
+            if (iteration >= 4 && Math.abs(contribution) <= Math.abs(sum) * SERIES_EPSILON) {
                 converged = true;
                 break;
             }
@@ -1383,7 +1621,7 @@ public final class Hypergeometric {
         return signedExp(logAbs, signFactor);
     }
 
-    private static double oneFOneBackwardRecurrenceForNegativeA(double a, double b, double z) {
+    private static double oneFOneBackwardRecurrenceForNegativeA(double a, double b, double z, Scratch scratch) {
         long integerPart = (long) a;
         double ak = a - integerPart;
         if (!sameParameter(ak, 0.0)) {
@@ -1400,7 +1638,6 @@ public final class Hypergeometric {
 
         double first;
         double second;
-        long[] logScaling = new long[1];
         if (sameParameter(ak, 0.0)) {
             first = 1.0;
             ak -= 1.0;
@@ -1409,19 +1646,19 @@ public final class Hypergeometric {
                 second = (b - z) / b;
             }
         } else {
-            first = oneFOneImpl(ak, b, z);
+            first = oneFOneImpl(ak, b, z, scratch);
             ak -= 1.0;
-            second = oneFOneImpl(ak, b, z);
+            second = oneFOneImpl(ak, b, z, scratch);
         }
         integerPart += 1L;
 
         double recurrenceA = ak;
         int recurrenceSteps = (int) Math.abs(integerPart);
-        double result = Recurrences.oneFOneApplyBackwardOnA(recurrenceA, b, z, recurrenceSteps, first, second, logScaling, null);
-        return scaleByExp(result, logScaling[0]);
+        var result = Recurrences.oneFOneApplyBackwardOnA(recurrenceA, b, z, recurrenceSteps, first, second);
+        return scaleByExp(result.value(), result.logScale());
     }
 
-    private static double oneFOneBackwardsRecursionOnBForNegativeA(double a, double b, double z) {
+    private static double oneFOneBackwardsRecursionOnBForNegativeA(double a, double b, double z, Scratch scratch) {
         int bShift = (int) (z - b) + 2;
         int aShift = (int) (-a);
         if (!sameParameter(a + aShift, 0.0)) {
@@ -1454,17 +1691,17 @@ public final class Hypergeometric {
             trailingBShift += diff;
         }
 
-        double first = oneFOneImpl(a + aShift, b + bShift, z);
-        double second = oneFOneImpl(a + aShift - 1.0, b + bShift, z);
-        double[] previous = new double[1];
-        long[] logScaling = new long[1];
+        double first = oneFOneImpl(a + aShift, b + bShift, z, scratch);
+        double second = oneFOneImpl(a + aShift - 1.0, b + bShift, z, scratch);
 
         double leadingRecurrenceA = a + aShift - 1.0;
         double shiftedB = b + bShift;
         int leadingSteps = leadingAShift;
 
-        second = Recurrences.oneFOneApplyBackwardOnA(leadingRecurrenceA, shiftedB, z, leadingSteps, first, second, logScaling, previous);
-        first = previous[0];
+        var leading = Recurrences.oneFOneApplyBackwardOnA(leadingRecurrenceA, shiftedB, z, leadingSteps, first, second);
+        first = leading.previous();
+        second = leading.value();
+        long logScale = leading.logScale();
 
         if (aBShift > 0) {
             double localA = a + aShift - leadingAShift - 1.0;
@@ -1472,9 +1709,11 @@ public final class Hypergeometric {
             second = ((1.0 + localA - localB) * second - localA * first) / (1.0 - localB);
             double combinedShiftedB = b + bShift - aBShift;
             int combinedOffset = aBShift - 1;
-            second = Recurrences.oneFOneApplyBackwardOnAAndB(a, combinedShiftedB, z, combinedOffset,
-                combinedOffset, first, second, logScaling, previous);
-            first = previous[0];
+            var combined = Recurrences.oneFOneApplyBackwardOnAAndB(a, combinedShiftedB, z, combinedOffset,
+                combinedOffset, first, second);
+            first = combined.previous();
+            second = combined.value();
+            logScale += combined.logScale();
 
             double trailingShiftedB = b + trailingBShift + 1.0;
             first = (second * (trailingShiftedB - 1.0) - a * first) / -(1.0 + a - trailingShiftedB);
@@ -1486,10 +1725,11 @@ public final class Hypergeometric {
         }
 
         if (trailingBShift > 0) {
-            second = Recurrences.oneFOneApplyBackwardOnSmallB(a, b, z, trailingBShift,
-                first, second, logScaling, null);
+            var trailing = Recurrences.oneFOneApplyBackwardOnSmallB(a, b, z, trailingBShift, first, second);
+            second = trailing.value();
+            logScale += trailing.logScale();
         }
-        return scaleByExp(second, logScaling[0]);
+        return scaleByExp(second, logScale);
     }
 
     private static double oneFOneAsymptoticLargeZ(double a, double b, double z) {
@@ -1539,11 +1779,7 @@ public final class Hypergeometric {
         throw new IllegalStateException("oneFOne asymptotic branch did not converge for a=" + a + ", b=" + b + ", z=" + z);
     }
 
-    private static double pFqSeries(double[] upperParameters, double[] lowerParameters, double z, int terminatingDegree) {
-        return pFqCheckedSeries(upperParameters, lowerParameters, z).value();
-    }
-
-    private static PFQ tryPFqOneFZeroSpecialCase(double[] upperParameters, double[] lowerParameters, double z) {
+    private static PFQ tryPFqOneFZeroSpecialCase(double[] upperParameters, double[] lowerParameters, double z, Scratch scratch) {
         if (upperParameters.length != 1 || lowerParameters.length != 0 || Math.abs(z) <= 1.0) {
             return null;
         }
@@ -1552,12 +1788,12 @@ public final class Hypergeometric {
                 "pFq: 1F0 public generic branch is complex when a is non-integral and z > 1: " + z);
         }
 
-        PFQ transformed = pFqCheckedSeries(upperParameters, lowerParameters, 1.0 / z);
+        PFQ transformed = pFqCheckedSeries(upperParameters, lowerParameters, 1.0 / z, scratch);
         double multiplier = Math.pow(-z, -upperParameters[0]);
         return new PFQ(transformed.value() * multiplier, transformed.absResult() * multiplier, 0L);
     }
 
-    private static double tryPFqNamedFamilyDelegation(double[] upperParameters, double[] lowerParameters, double z) {
+    private static double tryPFqNamedFamilyDelegation(double[] upperParameters, double[] lowerParameters, double z, Scratch scratch) {
         int routeId = tryPFqNamedFamilyRouteId(upperParameters, lowerParameters, z);
         if (routeId == 0) {
             return NO_REAL_ROUTE;
@@ -1568,7 +1804,7 @@ public final class Hypergeometric {
         if (routeId == PFQ_ROUTE_DELEGATE_ZERO_F_ONE) {
             return zeroFOne(lowerParameters[0], z);
         }
-        return oneFOne(upperParameters[0], lowerParameters[0], z);
+        return oneFOne(upperParameters[0], lowerParameters[0], z, scratch);
     }
 
     private static int tryPFqNamedFamilyRouteId(double[] upperParameters, double[] lowerParameters, double z) {
@@ -1587,7 +1823,7 @@ public final class Hypergeometric {
         return 0;
     }
 
-    private static PFQ pFqCheckedSeries(double[] upperParameters, double[] lowerParameters, double z) {
+    private static PFQ pFqCheckedSeries(double[] upperParameters, double[] lowerParameters, double z, Scratch scratch) {
         double result = 1.0;
         double absResult = 1.0;
         double term = 1.0;
@@ -1661,7 +1897,7 @@ public final class Hypergeometric {
                     + lowerParameters.length);
         }
 
-        int[] crossoverLocations = new int[BOOST_PUBLIC_PFQ_MAX_B_TERMS];
+        int[] crossoverLocations = scratch == null ? new int[BOOST_PUBLIC_PFQ_MAX_B_TERMS] : scratch.crossovers;
         int crossoverCount = setPFqCrossoverLocations(upperParameters, lowerParameters, z, crossoverLocations);
         boolean terminated = false;
 
@@ -2122,20 +2358,14 @@ public final class Hypergeometric {
         return (int) Math.rint(-value);
     }
 
-    private static int terminatingDegree(double[] upperParameters) {
-        int degree = -1;
-        for (double upperParameter : upperParameters) {
-            int parameterDegree = terminatingDegree(upperParameter);
-            if (parameterDegree >= 0) {
-                degree = degree < 0 ? parameterDegree : Math.min(degree, parameterDegree);
-            }
-        }
-        return degree;
-    }
-
     private static double addCompensated(double sum, double compensation, double term) {
         double adjusted = term - compensation;
         return sum + adjusted;
+    }
+
+    // Adjacent doubles are regular points, not poles or terminating parameters.
+    private static boolean isInteger(double value) {
+        return value == Math.rint(value);
     }
 
     private static boolean isNonPositiveInteger(double value) {
@@ -2273,7 +2503,7 @@ public final class Hypergeometric {
 
         for (int j = ONE_F_ONE_SERIES_CACHE_SIZE - 1; j >= 0; j--) {
             cache[j] = current;
-            if (shouldRescaleBesselCache(cache, j)) {
+            if (j < ONE_F_ONE_SERIES_CACHE_SIZE - 2 && shouldRescaleBesselCache(current, next)) {
                 scaleBesselCache(cache, j, besselCacheRescaleFactor(cache, j));
                 order = orderBase + j;
                 if (modifiedBesselI) {
@@ -2296,10 +2526,14 @@ public final class Hypergeometric {
         scaleBesselCache(cache, 0, lastValue / current);
     }
 
-    private static boolean shouldRescaleBesselCache(double[] cache, int index) {
-        return index < ONE_F_ONE_SERIES_CACHE_SIZE - 2
-            && cache[index + 1] != 0.0
-            && Double.MAX_VALUE / Math.abs(64.0 * cache[index] / cache[index + 1]) < Math.abs(cache[index]);
+    private static boolean shouldRescaleBesselCache(double current, double next) {
+        // With both magnitude and ratio bounded by 2^500, the scaled product
+        // stays below 2^1007. Avoid the two divisions in the common case.
+        double magnitude = Math.abs(current);
+        if (magnitude <= 0x1p500 && Math.abs(next) >= magnitude * 0x1p-500) {
+            return false;
+        }
+        return next != 0.0 && Double.MAX_VALUE / Math.abs(64.0 * current / next) < magnitude;
     }
 
     private static double besselCacheRescaleFactor(double[] cache, int index) {
@@ -2329,6 +2563,11 @@ public final class Hypergeometric {
         return nextCacheOffset;
     }
 
+    private static void fillNegativeJPair(double[] cache, int pos, double order, double root, double x, double previous) {
+        cache[pos + 1] = Bessel.j(order + 1.0, x);
+        cache[pos] = (previous + cache[pos + 1]) / (order / root);
+    }
+
     private static int refillOneFOneTricomiCache(double[] besselCache,
                                                  double bMinus1PlusN,
                                                  double besselArg,
@@ -2348,14 +2587,11 @@ public final class Hypergeometric {
                     besselCache[1] = Bessel.j(1.0, besselX);
                     pos = 2;
                 } else {
-                    besselCache[1] = Bessel.j(bMinus1PlusN + 1.0, besselX);
-                    besselCache[0] = (lastValue + besselCache[1]) / (bMinus1PlusN / besselRoot);
+                    fillNegativeJPair(besselCache, 0, bMinus1PlusN, besselRoot, besselX, lastValue);
                     pos = 2;
                 }
                 while (pos < ONE_F_ONE_SERIES_CACHE_SIZE - 1 && bMinus1PlusN + pos < 0.0) {
-                    besselCache[pos + 1] = Bessel.j(bMinus1PlusN + pos + 1.0, besselX);
-                    besselCache[pos] = (besselCache[pos - 1] + besselCache[pos + 1])
-                        / ((bMinus1PlusN + pos) / besselRoot);
+                    fillNegativeJPair(besselCache, pos, bMinus1PlusN + pos, besselRoot, besselX, besselCache[pos - 1]);
                     pos += 2;
                 }
                 if (pos < ONE_F_ONE_SERIES_CACHE_SIZE) {
@@ -2419,7 +2655,7 @@ public final class Hypergeometric {
         return nextCacheOffset;
     }
 
-    private static double oneFOneFromFunctionRatioNegativeAb(double a, double b, double z) {
+    private static double oneFOneFromFunctionRatioNegativeAb(double a, double b, double z, Scratch scratch) {
         double ratio = Recurrences.oneFOneBackwardRatioOnB(
             a,
             b + 1.0,
@@ -2429,8 +2665,8 @@ public final class Hypergeometric {
             ONE_F_ONE_RECURRENCE_RATIO_CONTEXT);
         ratio = ((a - b) * ratio + b) / a;
 
-        double m2 = oneFOneImpl(1.0 + a - b, 2.0 - b, z);
-        double m3 = oneFOneImpl(2.0 + a - b, 3.0 - b, z);
+        double m2 = oneFOneImpl(1.0 + a - b, 2.0 - b, z, scratch);
+        double m3 = oneFOneImpl(2.0 + a - b, 3.0 - b, z, scratch);
         double rhs = scaleByExp(1.0 - b, z);
         double lhs = (a - b + 1.0) * z * m3 / (2.0 - b) + (1.0 - b) * m2 - a * z * ratio * m2 / b;
         return rhs / lhs;
@@ -2445,7 +2681,7 @@ public final class Hypergeometric {
             && Math.abs(a) < Math.abs(5.0 * b);
     }
 
-    private static double oneFOneFromFunctionRatioNegativeB(double a, double b, double z) {
+    private static double oneFOneFromFunctionRatioNegativeB(double a, double b, double z, Scratch scratch) {
         double ratio = Recurrences.oneFOneBackwardRatioOnAAndB(
             a + 1.0,
             b + 1.0,
@@ -2454,7 +2690,7 @@ public final class Hypergeometric {
             Math.ulp(1.0),
             MAX_SERIES_ITERATIONS,
             ONE_F_ONE_RECURRENCE_RATIO_CONTEXT);
-        double m2 = oneFOneImpl(1.0 + a - b, 2.0 - b, z);
+        double m2 = oneFOneImpl(1.0 + a - b, 2.0 - b, z, scratch);
         double m3Ratio = Recurrences.oneFOneBackwardRatioOnAAndB(
             2.0 + a - b,
             3.0 - b,
@@ -2469,7 +2705,7 @@ public final class Hypergeometric {
         return rhs / lhs;
     }
 
-    private static double oneFOneFromFunctionRatioNegativeBForwards(double a, double b, double z) {
+    private static double oneFOneFromFunctionRatioNegativeBForwards(double a, double b, double z, Scratch scratch) {
         int steps = (int) Math.ceil(-b);
         if (steps <= 0 || steps > MAX_SERIES_ITERATIONS) {
             throw new IllegalStateException("oneFOne forward negative-b ratio exceeded iteration budget for a=" + a + ", b=" + b + ", z=" + z);
@@ -2483,14 +2719,13 @@ public final class Hypergeometric {
             Math.ulp(1.0),
             MAX_SERIES_ITERATIONS,
             ONE_F_ONE_RECURRENCE_RATIO_CONTEXT);
-        double referenceValue = oneFOneImpl(a + steps, b + steps, z);
-        long[] logScaling = new long[1];
-        double found = Recurrences.oneFOneApplyForwardOnAAndB(a + 1.0, b + 1.0, z, 0,
-            steps - 1, 1.0, ratio, logScaling, null);
-        return divideByScaled(referenceValue, found, logScaling[0]);
+        double referenceValue = oneFOneImpl(a + steps, b + steps, z, scratch);
+        var found = Recurrences.oneFOneApplyForwardOnAAndB(a + 1.0, b + 1.0, z, 0,
+            steps - 1, 1.0, ratio);
+        return divideByScaled(referenceValue, found.value(), found.logScale());
     }
 
-    private static double oneFOneSmallANegativeBByRatio(double a, double b, double z) {
+    private static double oneFOneSmallANegativeBByRatio(double a, double b, double z, Scratch scratch) {
         int steps = (int) (-b);
         if (steps <= 0 || steps > MAX_SERIES_ITERATIONS) {
             throw new IllegalStateException("oneFOne small-a negative-b ratio exceeded iteration budget for a=" + a + ", b=" + b + ", z=" + z);
@@ -2505,10 +2740,9 @@ public final class Hypergeometric {
             ONE_F_ONE_RECURRENCE_RATIO_CONTEXT);
         double first = 1.0;
         double second = 1.0 / ratio;
-        long[] logScaling = new long[1];
-        second = Recurrences.oneFOneApplyForwardOnB(a, b + 1.0, z, steps, first, second, logScaling, null);
-        double referenceValue = oneFOneImpl(a, b + steps + 1.0, z);
-        return divideByScaled(referenceValue, second, logScaling[0]);
+        var found = Recurrences.oneFOneApplyForwardOnB(a, b + 1.0, z, steps, first, second);
+        double referenceValue = oneFOneImpl(a, b + steps + 1.0, z, scratch);
+        return divideByScaled(referenceValue, found.value(), found.logScale());
     }
 
     private static boolean isInOneFOneFromFunctionRatioNegativeBRegion(double a, double b, double z) {
@@ -2599,12 +2833,6 @@ public final class Hypergeometric {
         if (sign == 0.0) {
             return 0.0;
         }
-        if (logAbs >= LOG_MAX_VALUE) {
-            return Math.copySign(Double.POSITIVE_INFINITY, sign);
-        }
-        if (logAbs <= LOG_TRUE_MIN) {
-            return Math.copySign(0.0, sign);
-        }
         return Math.copySign(Math.exp(logAbs), sign);
     }
 
@@ -2640,36 +2868,42 @@ public final class Hypergeometric {
         return fraction.value();
     }
 
-    private static DoubleI logOneFOneSignedImpl(double a, double b, double z) {
-        DoubleI routed = oneFOneRouted(a, b, z);
+    private static DoubleI logOneFOneSignedImpl(double a, double b, double z, Scratch scratch) {
+        DoubleI routed = oneFOneRouted(a, b, z, scratch);
         double value = routed.value();
-        if (Double.isFinite(value)) {
+        if (Double.isFinite(value) && Math.abs(value) >= Double.MIN_NORMAL) {
             return signedLogValue(value);
         }
 
         int routeId = routed._2();
+        if (routeId == ONE_F_ONE_ROUTE_GUARDED || routeId == ONE_F_ONE_ROUTE_DIVERGENT
+            || routeId == ONE_F_ONE_ROUTE_LARGE_ABZ || routeId == ONE_F_ONE_ROUTE_GENERIC_SERIES) {
+            return guardedOneFOne(a, b, z).signedLog();
+        }
         if (routeId == ONE_F_ONE_ROUTE_KUMMER) {
-            DoubleI local = logOneFOneSignedImpl(b - a, b, -z);
-            return DoubleI.signed(z + local.value(), local.sign());
+            return kummerLogSigned(a, b, z, scratch);
         }
         if (routeId == ONE_F_ONE_ROUTE_ASYMPTOTIC) {
-            return oneFOneAsymptoticLargeZLogSigned(a, b, z);
+            return oneFOneAsymptoticLargeZLogSigned(a, b, z, z);
         }
         if (routeId == ONE_F_ONE_ROUTE_EXACT) {
-            return logOneFOneExactRouteSigned(a, b, z);
+            return logOneFOneExactRouteSigned(a, b, z, scratch);
         }
 
         return DoubleI.signed(Math.log(Math.abs(value)), value < 0.0 ? -1 : 1);
     }
 
-    private static DoubleI logOneFOneExactRouteSigned(double a, double b, double z) {
+    private static DoubleI logOneFOneExactRouteSigned(double a, double b, double z, Scratch scratch) {
         if (a == 0.0 || z == 0.0) {
             return DoubleI.signed(0.0, 1);
         }
-        if (sameParameter(a, b) && !isNegativeInteger(a)) {
+        if (a == b && !isNegativeInteger(a)) {
             return DoubleI.signed(z, 1);
         }
-        if (sameParameter(b - a, -1.0) && Math.abs(a) > 0.5 && !(isNegativeInteger(a) && a > -50.0)) {
+        if (a == 1.0 && b == 2.0 && z > LOG_MAX_VALUE) {
+            return DoubleI.signed(z - Math.log(z), 1);
+        }
+        if (b - a == -1.0 && b + 1.0 == a && Math.abs(a) > 0.5 && !(isNegativeInteger(a) && a > -50.0)) {
             double ratio = (b + z) / b;
             int sign = ratio < 0.0 ? -1 : 1;
             if (ratio == 0.0) {
@@ -2677,12 +2911,21 @@ public final class Hypergeometric {
             }
             return DoubleI.signed(z + Math.log(Math.abs(ratio)), sign);
         }
-        double value = oneFOneExactOrTerminating(a, b, z);
+        double value = oneFOneExactOrTerminating(a, b, z, scratch);
         return signedLogValue(value);
     }
 
-    private static DoubleI oneFOneAsymptoticLargeZLogSigned(double a, double b, double z) {
-        double logPrefix = z + (a - b) * Math.log(z) + logAbsExtended(b) - logAbsExtended(a);
+    private static DoubleI kummerLogSigned(double a, double b, double z, Scratch scratch) {
+        if (canUseOneFOneAsymptotic(b - a, b, -z)) {
+            // Cancel ±z analytically: the logarithmic correction can be smaller than one ulp of z.
+            return oneFOneAsymptoticLargeZLogSigned(b - a, b, -z, 0.0);
+        }
+        DoubleI local = logOneFOneSignedImpl(b - a, b, -z, scratch);
+        return DoubleI.signed(z + local.value(), local.sign());
+    }
+
+    private static DoubleI oneFOneAsymptoticLargeZLogSigned(double a, double b, double z, double exponent) {
+        double logPrefix = exponent + (a - b) * Math.log(z) + logAbsExtended(b) - logAbsExtended(a);
         double prefixSign = signExtended(b) * signExtended(a);
         double sum = 0.0;
         double compensation = 0.0;

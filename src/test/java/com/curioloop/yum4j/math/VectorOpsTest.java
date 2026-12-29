@@ -7,6 +7,43 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class VectorOpsTest {
+    @Test
+    void reductionsPreserveCancellationAndHalfUlpContributions() {
+        int stride = 2 * VectorOpsSIMD.LANES;
+        double[] x = new double[32 * stride];
+        x[0] = 0x1p54;
+        x[stride] = -0x1p54;
+        x[2 * stride] = 1;
+        assertEquals(1, VectorOps.sum(x));
+
+        x[0] = x[stride] = x[2 * stride] = 0x1p-27;
+        x[3 * stride] = 1;
+        assertEquals(Math.nextUp(1.0), VectorOps.sumSq(x, 0.0));
+    }
+
+    @Test
+    void reductionsAndInPlaceScansWithOffsets() {
+        for (int n : new int[]{1, 16, 31, 32, 33, 67, 127, 128, 129, 255, 256, 257, 4097}) {
+            double[] x = new double[n + 2];
+            double sum = 0, ss = 0, product = 1;
+            for (int i = 1; i <= n; i++) {
+                x[i] = 1 + (i % 5 - 2) / 256.0;
+                ss += (x[i] - 1) * (x[i] - 1);
+                sum += x[i];
+            }
+            assertEquals(sum, VectorOps.sum(x, 1, n));
+            assertEquals(ss, VectorOps.sumSq(x, 1, n, 1.0));
+            double[] sums = x.clone(), products = x.clone();
+            VectorOps.cumSum(sums, 1, sums, 1, n);
+            VectorOps.cumProd(products, 1, products, 1, n);
+            sum = 0;
+            for (int i = 1; i <= n; i++) {
+                assertEquals(sum += x[i], sums[i]);
+                assertEquals(product *= x[i], products[i]);
+            }
+        }
+    }
+
 
     @Test
     void axpyToMatchesScalarLoopForSlices() {

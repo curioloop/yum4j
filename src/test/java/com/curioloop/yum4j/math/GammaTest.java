@@ -89,6 +89,44 @@ class GammaTest {
     }
 
     @Test
+    void smallShapeInversesMatchMpfrWithoutAmplifyingComplementRounding() {
+        assertWithinUlps(5.6607381470619473e-201, Gamma.gammaPInv(0.01, 0.01), 4);
+        assertWithinUlps(4.4655350189103548e-31, Gamma.gammaPInv(0.01, 0.5), 4);
+        assertWithinUlps(4.4655350189104047e-31, Gamma.gammaQInv(0.01, Math.nextDown(0.5)), 4);
+        assertWithinUlps(5.6933093682320651e-13,
+            Gamma.gammaQInv(0.01144072881180371, 0.270989246509836), 4);
+        assertWithinUlps(0.0056267561939671844, Gamma.gammaQ(0.01, 0.5), 8);
+    }
+
+    @Test
+    void gammaRatiosAndInversesPreserveSubnormalsAndRoundUnderflowToZero() {
+        assertEquals(0.0, Gamma.gammaPInv(0.01, 1e-6));
+        assertEquals(0.0, Gamma.gammaQInv(1e-200, 0.01));
+        assertEquals(0.0, Gamma.gammaQInv(0.01, Math.nextDown(1.0)));
+        assertEquals(Double.MIN_VALUE, Gamma.gammaP(1.0, Double.MIN_VALUE));
+        // P(1/2, x) = erf(sqrt(x)), so x = pi*p^2/4 + O(p^4).
+        assertEquals(Double.MIN_VALUE, Gamma.gammaPInv(0.5, 0x1.0p-537));
+        assertWithinUlps(2.5081146663982348e-162, Gamma.gammaPDerivative(1.5, Double.MIN_VALUE), 4);
+        assertWithinUlps(4.6656188566145656e-118, Gamma.gammaPInv(2.75, Double.MIN_VALUE), 8);
+        assertWithinUlps(733.30765505677425, Gamma.gammaQInv(0.01, Double.MIN_VALUE), 3);
+        assertWithinUlps(6629.6064843523491, Gamma.gammaPInv(10000.0, Double.MIN_VALUE), 3);
+        assertWithinUlps(14354.600345250454, Gamma.gammaQInv(10000.0, Double.MIN_VALUE), 3);
+    }
+
+    @Test
+    void largeShapeGammaRatiosMatchMpfrAtTransitionAndInTails() {
+        assertWithinUlps(0.50132980833995522, Gamma.gammaP(10000.0, 10000.0), 4);
+        assertWithinUlps(1.2615264204743979e-278, Gamma.gammaQ(10000.0, 14000.0), 32);
+        assertWithinUlps(6.136798118898165e-267,
+            Gamma.gammaP(6516.733918887193, 4090.4926140415387), 32);
+        assertWithinUlps(4.902464854046229e-281, Gamma.gammaPDerivative(40.0, 1e-6), 8);
+    }
+
+    private static void assertWithinUlps(double expected, double actual, int ulps) {
+        assertEquals(expected, actual, ulps * Math.ulp(expected));
+    }
+
+    @Test
     void inverseRegularizedGammaRoundTripsTinyUpperTailWithoutCancellation() {
         double a = 0.75;
         double x = 40.0;

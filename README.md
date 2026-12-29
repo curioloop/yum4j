@@ -556,6 +556,40 @@ FFT.dct(data, dctPool);
 FFT.idct(data, dctPool);
 ```
 
+### Special functions and reusable scratch buffers
+
+The `com.curioloop.yum4j.math` batch overloads write into caller-owned arrays.
+The output must be at least as long as the input and may be the same array.
+Scalar domain rules apply element by element; an invalid element can leave
+earlier results written. Fixed-shape Gamma and Beta batches reuse normalization
+terms where the selected algorithm permits it.
+
+```java
+double[] x = {0.1, 0.5, 0.9};
+double[] out = new double[x.length];
+Gamma.gammaP(3.75, x, out);
+Beta.ibeta(100.5, 105.5, x, out);
+Normal.cdf(x, out);
+Normal.inv(out, out);
+
+var scratch = new Hypergeometric.Scratch();
+double m = Hypergeometric.oneFOne(1.5, 2.5, 0.75, scratch);
+double f = Hypergeometric.pFq(scratch, new double[]{1.5}, new double[]{2.5}, 0.75);
+```
+
+Reuse one mutable `Scratch` instance per concurrent caller. It stores arrays, not
+function results, and allocates the Bessel buffer only on first use.
+No reset is needed after an exception. The overloads without `Scratch` remain
+available. Elliptic integrals use Carlson symmetric forms; modified Bessel
+derivatives reuse neighboring orders on recurrence paths.
+
+For extreme probabilities, pass the smaller tail directly to `ibetaInv` /
+`ibetacInv` or `gammaPInv` / `gammaQInv`. Forming `1 - p` first can round
+away the entire tail. `Beta.ibetacInvComplement(a, b, q)` returns both
+coordinates, so the small complement remains available even when the
+quantile rounds to one. Difficult hypergeometric series can require
+adaptive multiprecision evaluation and allocate even with `Scratch`.
+
 ### Correlation and autocovariance
 
 Omit the FFT flag to select direct or FFT computation based on the input and

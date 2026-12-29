@@ -2,8 +2,6 @@ package com.curioloop.yum4j.math;
 
 import static com.curioloop.yum4j.math.Commons.validateFinite;
 
-import java.util.Arrays;
-
 /**
  * Real scalar Carlson symmetric elliptic integrals.
  *
@@ -282,11 +280,24 @@ final class CarlsonIntegrals {
             throw new IllegalArgumentException("rj: at most one of x, y, z may be zero");
         }
 
+        // Keep the cubic products in the duplication and reflection steps in range.
+        int exponent = Math.getExponent(max4(x, y, z, Math.abs(p))) & ~1;
+        if (Math.abs(exponent) > 300) {
+            double sx = Math.scalb(x, -exponent);
+            double sy = Math.scalb(y, -exponent);
+            double sz = Math.scalb(z, -exponent);
+            double sp = Math.scalb(p, -exponent);
+            if (sp != 0.0 && sx + sy != 0.0 && sx + sz != 0.0 && sy + sz != 0.0) {
+                return Math.scalb(rj(sx, sy, sz, sp), -3 * exponent / 2);
+            }
+        }
+
         if (p < 0.0) {
-            double[] ordered = ascending(x, y, z);
-            double lower = ordered[0];
-            double middle = ordered[1];
-            double upper = ordered[2];
+            double low = Math.min(x, y);
+            double high = Math.max(x, y);
+            double lower = Math.min(low, z);
+            double middle = Math.max(low, Math.min(high, z));
+            double upper = Math.max(high, z);
             double reflectedP = -p;
             double transformedP = (upper * (lower + middle + reflectedP) - lower * middle) / (upper + reflectedP);
             double value = (transformedP - upper) * rjPositive(lower, middle, upper, transformedP);
@@ -314,13 +325,11 @@ final class CarlsonIntegrals {
             throw new IllegalArgumentException("rg: all arguments must be non-negative");
         }
 
-        double[] ordered = ascending(x, y, z);
-        double lowest = ordered[0];
-        double middle = ordered[1];
-        double highest = ordered[2];
-        x = highest;
-        y = lowest;
-        z = middle;
+        double low = Math.min(x, y);
+        double high = Math.max(x, y);
+        x = Math.max(high, z);
+        y = Math.min(low, z);
+        z = Math.max(low, Math.min(high, z));
 
         if (x == z) {
             if (y == z) {
@@ -534,12 +543,6 @@ final class CarlsonIntegrals {
 
     private static double max4(double first, double second, double third, double fourth) {
         return Math.max(max3(first, second, third), fourth);
-    }
-
-    private static double[] ascending(double x, double y, double z) {
-        double[] values = {x, y, z};
-        Arrays.sort(values);
-        return values;
     }
 
 }

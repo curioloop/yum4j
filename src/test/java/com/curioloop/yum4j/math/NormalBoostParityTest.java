@@ -55,6 +55,34 @@ class NormalBoostParityTest {
     }
 
     @Test
+    void extremeTailsMatchMpfrBeforeAndAfterUnderflow() {
+        // MPFR references use the exact binary64 inputs, not decimal approximations.
+        double x = -35.05761894373087;
+        double expected = 1.4923074106924484e-269;
+        assertEquals(expected, Normal.cdf(x), 3 * Math.ulp(expected));
+        assertEquals(expected, Normal.ccdf(-x), 3 * Math.ulp(expected));
+
+        double subnormalX = -38.17877745198419;
+        assertEquals(3.16839358021533e-319, Normal.cdf(subnormalX));
+        double logTail = -733.37142707202906;
+        assertEquals(logTail, Normal.logCdf(subnormalX), Math.ulp(logTail));
+        assertEquals(0.0, Normal.cdf(-40));
+        assertEquals(-804.6084420137538, Normal.logCdf(-40), Math.ulp(804.6084420137538));
+        double logRight = -1.776482112077679e-33;
+        assertEquals(logRight, Normal.logCdf(12), 3 * Math.ulp(logRight));
+    }
+
+    @Test
+    void smallestQuantilesMatchMpfrWithoutRoundingTheResidualToZero() {
+        double expected = -38.467405617144344;
+        assertEquals(expected, Normal.inv(Double.MIN_VALUE), Math.ulp(expected));
+        assertEquals(-expected, Normal.invUpperTail(Double.MIN_VALUE), Math.ulp(expected));
+        assertEquals(Double.MIN_VALUE, Normal.cdf(Normal.inv(Double.MIN_VALUE)));
+        assertEquals(-38.449394480875988, Normal.inv(2 * Double.MIN_VALUE), Math.ulp(expected));
+        assertEquals(-37.519379347144501, Normal.inv(Double.MIN_NORMAL), Math.ulp(expected));
+    }
+
+    @Test
     void inverseUsesBoostStyleDomainAndOverflowSemantics() {
         assertThrows(IllegalArgumentException.class, () -> Normal.inv(Double.NaN));
         assertThrows(IllegalArgumentException.class, () -> Normal.inv(-1.0e-12));

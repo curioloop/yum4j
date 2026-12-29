@@ -2,6 +2,7 @@ package com.curioloop.yum4j.math;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,6 +59,31 @@ class CarlsonIntegralsTest {
             CarlsonIntegrals.rj(0.25, 1.5, 2.0, 2.0), 5.0e-13);
         assertClose(1.0 / (2.0 * Math.sqrt(2.0)), CarlsonIntegrals.rd(2.0, 2.0, 2.0), 5.0e-15);
         assertClose(Math.sqrt(2.0), CarlsonIntegrals.rg(2.0, 2.0, 2.0), 5.0e-15);
+    }
+
+    @Test
+    void rgAndPrincipalValueRjAreInvariantUnderAllArgumentOrders() {
+        double[] values = {0.25, 1.5, 2.0};
+        double rg = CarlsonIntegrals.rg(0.25, 1.5, 2.0);
+        double rj = CarlsonIntegrals.rj(0.25, 1.5, 2.0, -0.75);
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                if (i == j) {
+                    continue;
+                }
+                double z = values[3 - i - j];
+                assertClose(rg, CarlsonIntegrals.rg(values[i], values[j], z), 5e-15);
+                assertClose(rj, CarlsonIntegrals.rj(values[i], values[j], z, -0.75), 5e-15);
+            }
+        }
+    }
+
+    @Test
+    void principalValueRjScalesWithoutCubingExtremeArguments() {
+        assertEquals(-2.1195583227852674e-226,
+            CarlsonIntegrals.rj(1e150, 2e150, 4e150, -3e150), 2e-240);
+        assertEquals(-2.1195583227852674e224,
+            CarlsonIntegrals.rj(4e-150, 1e-150, 2e-150, -3e-150), 2e210);
     }
 
     @Test

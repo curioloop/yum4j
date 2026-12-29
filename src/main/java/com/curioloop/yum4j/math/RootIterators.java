@@ -21,6 +21,19 @@ public final class RootIterators {
         void evaluate(double x, double[] evaluation);
     }
 
+    /** Non-capturing kernel for a distribution's residual, first and second derivatives. */
+    @FunctionalInterface
+    interface HalleyFunction {
+        Double3 evaluate(double a, double b, double target, boolean complement, double x);
+    }
+
+    /** Keep shape and tail parameters in a value rather than allocating a closure for every solve. */
+    value record HalleyEquation(HalleyFunction kernel, double a, double b, double target, boolean complement) {
+        Double3 evaluate(double x) {
+            return kernel.evaluate(a, b, target, complement, x);
+        }
+    }
+
     private RootIterators() {
     }
 
@@ -125,6 +138,17 @@ public final class RootIterators {
                                        int bits,
                                        int maxIterations,
                                        String functionName) {
+        double[] evaluation = new double[3];
+        HalleyFunction adapter = (a, b, target, complement, x) -> {
+            function.evaluate(x, evaluation);
+            return new Double3(evaluation[0], evaluation[1], evaluation[2]);
+        };
+        return halleyIterate(new HalleyEquation(adapter, 0, 0, 0, false),
+                guess, lower, upper, bits, maxIterations, functionName);
+    }
+
+    static double halleyIterate(HalleyEquation function, double guess, double lower, double upper,
+                                int bits, int maxIterations, String functionName) {
         validateArguments(lower, upper, bits, maxIterations, functionName);
 
         double result = clampGuess(guess, lower, upper);
@@ -140,7 +164,7 @@ public final class RootIterators {
         );
     }
 
-    private static double halleyIterateLoop(SecondOrderFunction function,
+    private static double halleyIterateLoop(HalleyEquation function,
                                             double result,
                                             double lower,
                                             double upper,
@@ -154,14 +178,12 @@ public final class RootIterators {
         double maxRangeF = 0.0;
         double minRangeF = 0.0;
         int count = maxIterations;
-        double[] evaluation = new double[3];
-
         do {
             delta2 = delta1;
             delta1 = delta;
 
-            function.evaluate(result, evaluation);
-            double f0 = evaluation[0];
+            Double3 evaluation = function.evaluate(result);
+            double f0 = evaluation._1();
             if (f0 == 0.0) {
                 break;
             }
@@ -354,18 +376,18 @@ public final class RootIterators {
             : f0 / f1;
     }
 
-    private static double resolveHalleyDelta(SecondOrderFunction function,
-                                             double[] evaluation,
+    private static double resolveHalleyDelta(HalleyEquation function,
+                                             Double3 evaluation,
                                              double lastF0,
                                              double f0,
                                              double delta,
                                              double result,
                                              double lower,
                                              double upper) {
-        double f1 = evaluation[1];
+        double f1 = evaluation._2();
         return f1 == 0.0
-            ? handleZeroDerivative(function, evaluation, lastF0, f0, delta, result, lower, upper)
-            : halleyStep(result, f0, f1, evaluation[2]);
+            ? handleZeroDerivative(function, lastF0, f0, delta, result, lower, upper)
+            : halleyStep(result, f0, f1, evaluation._3());
     }
 
     private static boolean shouldBackoff(double delta, double delta2) {
@@ -712,8 +734,7 @@ public final class RootIterators {
         return adjustedDelta;
     }
 
-    private static double handleZeroDerivative(SecondOrderFunction function,
-                                               double[] evaluation,
+    private static double handleZeroDerivative(HalleyEquation function,
                                                double lastF0,
                                                double f0,
                                                double delta,
@@ -724,8 +745,7 @@ public final class RootIterators {
         double adjustedDelta = delta;
         if (previousF0 == 0.0) {
             double guess = result == lower ? upper : lower;
-            function.evaluate(guess, evaluation);
-            previousF0 = evaluation[0];
+            previousF0 = function.evaluate(guess)._1();
             adjustedDelta = guess - result;
         }
         if ((Math.signum(previousF0) * Math.signum(f0)) < 0.0) {

@@ -4,6 +4,7 @@ import com.curioloop.yum4j.math.Double2;
 
 import com.curioloop.yum4j.math.Normal;
 import com.curioloop.yum4j.math.OwensT;
+import com.curioloop.yum4j.math.RootIterators;
 
 /** Boost-style skew-normal distribution with location, scale, and shape parameters. */
 public value record SkewNormalDistribution(double location, double scale, double shape) implements ContinuousDistribution {
@@ -120,7 +121,21 @@ public value record SkewNormalDistribution(double location, double scale, double
         if (shape == 0.0) {
             return location;
         }
-        return maximizePdf(location - modeBracketWidth(), location + modeBracketWidth());
+        // As in Boost, solve the stationary equation z Phi(a*z) = a phi(a*z).
+        // Comparing PDF values near this flat maximum loses half the mantissa.
+        double a = Math.abs(shape);
+        // Solve for u = z/a for small a and u = a*z otherwise. The log
+        // equation stays finite even when a*a would overflow or phi underflows.
+        double k = a < 1.0 ? a * a : 1.0;
+        double logScale = a < 1.0 ? 0.0 : 2.0 * Math.log(a);
+        double upper = Math.sqrt(2.0 * logScale + 1.0);
+        double u = RootIterators.newtonRaphsonIterate((v, result) -> {
+            double t = k * v;
+            double cdf = Normal.cdf(t);
+            result[0] = Math.log(v) + Math.log(cdf) - Normal.logPdf(t) - logScale;
+            result[1] = 1.0 / v + k * (t + Normal.pdf(t) / cdf);
+        }, upper * 0.75, 0.0, upper, 52, 64, "skewNormalMode");
+        return location + Math.copySign((a < 1.0 ? u * a : u / a) * scale, shape);
     }
 
     public double median() {
@@ -164,36 +179,6 @@ public value record SkewNormalDistribution(double location, double scale, double
         x += x * (x * x - 3.0) * kurtosisExcess / 24.0;
         x -= x * (2.0 * x * x - 5.0) * skew * skew / 36.0;
         return standardDeviation() * x + mean();
-    }
-
-    private double maximizePdf(double lower, double upper) {
-        double left = lower;
-        double right = upper;
-        double invPhi = (Math.sqrt(5.0) - 1.0) / 2.0;
-        double c = right - invPhi * (right - left);
-        double d = left + invPhi * (right - left);
-        double fc = -pdf(c);
-        double fd = -pdf(d);
-        for (int index = 0; index < 128; index++) {
-            if (fc < fd) {
-                right = d;
-                d = c;
-                fd = fc;
-                c = right - invPhi * (right - left);
-                fc = -pdf(c);
-            } else {
-                left = c;
-                c = d;
-                fc = fd;
-                d = left + invPhi * (right - left);
-                fd = -pdf(d);
-            }
-        }
-        return 0.5 * (left + right);
-    }
-
-    private double modeBracketWidth() {
-        return scale * Math.max(8.0, 4.0 * Math.abs(shape) + 4.0);
     }
 
     private double delta() {

@@ -333,7 +333,9 @@
       "b": -120.5,
       "c": null,
       "z": -120,
-      "expected": 3842063.9176700097,
+      "boostDouble": 3842063.9176700097,
+      "reference": "Direct 240-digit series at binary64 inputs; Boost double loses the reflected sum",
+      "expected": 1.0275125009116403,
       "expectedSign": null,
       "tolerance": 5.0000000000000002e-11
     },
@@ -344,7 +346,9 @@
       "b": -50.5,
       "c": null,
       "z": 20,
-      "expected": 0.99667724382127354,
+      "boostDouble": 0.99667724382127354,
+      "reference": "Direct 240-digit series at binary64 inputs; Boost double misses the second peak",
+      "expected": -10438379.03930562,
       "expectedSign": null,
       "tolerance": 4.9999999999999997e-12
     },

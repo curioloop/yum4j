@@ -12,6 +12,12 @@ final class Commons {
     private Commons() {
     }
 
+    static void checkOutput(double[] input, double[] output) {
+        if (output.length < input.length) {
+            throw new IllegalArgumentException("output must have at least " + input.length + " elements");
+        }
+    }
+
     static boolean sameParameter(double left, double right) {
         return Math.abs(left - right) <= INTEGER_EPSILON * Math.max(1.0, Math.max(Math.abs(left), Math.abs(right)));
     }

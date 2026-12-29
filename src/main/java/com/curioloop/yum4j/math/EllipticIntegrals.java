@@ -1,7 +1,12 @@
 package com.curioloop.yum4j.math;
 
-import java.util.function.DoubleSupplier;
-import java.util.function.DoubleUnaryOperator;
+import java.math.BigDecimal;
+import java.math.MathContext;
+
+import static com.curioloop.yum4j.math.CarlsonIntegrals.rd;
+import static com.curioloop.yum4j.math.CarlsonIntegrals.rf;
+import static com.curioloop.yum4j.math.CarlsonIntegrals.rg;
+import static com.curioloop.yum4j.math.CarlsonIntegrals.rj;
 
 /**
  * Real elliptic integrals of the first, second, and third kinds.
@@ -19,17 +24,15 @@ import java.util.function.DoubleUnaryOperator;
  * Pi(k, nu, phi) = integral(dtheta / ((1 - nu sin^2(theta)) sqrt(1 - k^2 sin^2(theta))), theta = 0..phi)
  * </pre>
  *
- * <p>The current implementation stays in the real-valued domain and evaluates the defining
- * integrals with an adaptive Simpson scheme after reducing amplitudes into the principal
- * interval {@code [-pi/2, pi/2]}.
+ * <p>Amplitudes are reduced to {@code [-pi/2, pi/2]} before evaluation
+ * using Carlson's real symmetric forms.
  */
 final class EllipticIntegrals {
 
     private static final double HALF_PI = 0.5 * Math.PI;
     private static final double MODULUS_LIMIT = 1.0;
-    private static final double ABSOLUTE_TOLERANCE = 1.0e-13;
-    private static final double RELATIVE_TOLERANCE = 1.0e-13;
-    private static final int MAX_ADAPTIVE_DEPTH = 24;
+
+    private enum Kind { FIRST, SECOND, THIRD }
 
     private EllipticIntegrals() {
     }
@@ -42,7 +45,7 @@ final class EllipticIntegrals {
      */
     public static double completeFirstKind(double k) {
         validateModulus(k, "completeFirstKind");
-        return integrateFirst(k, HALF_PI);
+        return rf(0.0, Math.fma(-k, k, 1.0), 1.0);
     }
 
     /**
@@ -55,7 +58,7 @@ final class EllipticIntegrals {
     public static double incompleteFirstKind(double k, double phi) {
         validateModulus(k, "incompleteFirstKind");
         validateAmplitude(phi, "incompleteFirstKind");
-        return reduceAmplitude(phi, () -> completeFirstKind(k), reduced -> integrateFirst(k, reduced));
+        return incomplete(Kind.FIRST, k, 0.0, phi);
     }
 
     /**
@@ -66,7 +69,7 @@ final class EllipticIntegrals {
      */
     public static double completeSecondKind(double k) {
         validateModulus(k, "completeSecondKind");
-        return integrateSecond(k, HALF_PI);
+        return 2.0 * rg(0.0, Math.fma(-k, k, 1.0), 1.0);
     }
 
     /**
@@ -79,7 +82,7 @@ final class EllipticIntegrals {
     public static double incompleteSecondKind(double k, double phi) {
         validateModulus(k, "incompleteSecondKind");
         validateAmplitude(phi, "incompleteSecondKind");
-        return reduceAmplitude(phi, () -> completeSecondKind(k), reduced -> integrateSecond(k, reduced));
+        return incomplete(Kind.SECOND, k, 0.0, phi);
     }
 
     /**
@@ -92,7 +95,7 @@ final class EllipticIntegrals {
     public static double completeThirdKind(double k, double nu) {
         validateModulus(k, "completeThirdKind");
         validateCharacteristic(nu, "completeThirdKind");
-        return integrateThird(k, nu, HALF_PI);
+        return thirdKind(k, nu, 1.0, 0.0, Math.fma(-k, k, 1.0), HALF_PI);
     }
 
     /**
@@ -107,105 +110,111 @@ final class EllipticIntegrals {
         validateModulus(k, "incompleteThirdKind");
         validateAmplitude(phi, "incompleteThirdKind");
 
-        double reduced = Math.IEEEremainder(phi, Math.PI);
-        long periods = (long) Math.rint((phi - reduced) / Math.PI);
-        validateIncompleteThirdDomain(nu, reduced, periods, "incompleteThirdKind");
-
-        double principal = integrateThird(k, nu, reduced);
-        if (periods == 0L) {
-            return principal;
+        if (!Double.isFinite(nu)) {
+            throw new IllegalArgumentException("incompleteThirdKind: characteristic must be finite: " + nu);
         }
-        return 2.0 * periods * completeThirdKind(k, nu) + principal;
-    }
-
-    private static double integrateFirst(double k, double phi) {
-        double modulusSquared = k * k;
-        validateFirstAndSecondDomain(modulusSquared, phi, "first kind");
-        return integrate(phi, theta -> 1.0 / Math.sqrt(1.0 - modulusSquared * squaredSine(theta)));
-    }
-
-    private static double integrateSecond(double k, double phi) {
-        double modulusSquared = k * k;
-        validateFirstAndSecondDomain(modulusSquared, phi, "second kind");
-        return integrate(phi, theta -> Math.sqrt(1.0 - modulusSquared * squaredSine(theta)));
-    }
-
-    private static double integrateThird(double k, double nu, double phi) {
-        double modulusSquared = k * k;
-        validateFirstAndSecondDomain(modulusSquared, phi, "third kind");
-        validateThirdIntegrand(nu, phi, "third kind");
-        return integrate(phi, theta -> {
-            double sineSquared = squaredSine(theta);
-            return 1.0 / ((1.0 - nu * sineSquared) * Math.sqrt(1.0 - modulusSquared * sineSquared));
-        });
-    }
-
-    private static double reduceAmplitude(double phi,
-                                          DoubleSupplier completeSupplier,
-                                          DoubleUnaryOperator principalEvaluator) {
-        double reduced = Math.IEEEremainder(phi, Math.PI);
-        long periods = (long) Math.rint((phi - reduced) / Math.PI);
-        double principal = principalEvaluator.applyAsDouble(reduced);
-        if (periods == 0L) {
-            return principal;
+        if (nu >= 1.0 && Math.abs(phi) >= HALF_PI) {
+            throw new IllegalArgumentException("incompleteThirdKind: amplitude reaches a pole for nu=" + nu);
         }
-        return 2.0 * periods * completeSupplier.getAsDouble() + principal;
+        return incomplete(Kind.THIRD, k, nu, phi);
     }
 
-    private static double integrate(double phi, DoubleUnaryOperator integrand) {
-        if (phi == 0.0) {
-            return 0.0;
+    private static double incomplete(Kind kind, double k, double nu, double phi) {
+        // Even Double.MAX_VALUE * phi² is negligible in the first branch.
+        if (Math.abs(phi) < 0x1p-545 || (k == 0.0 && nu == 0.0)) {
+            return phi;
         }
-        if (phi < 0.0) {
-            return -integrate(-phi, integrand);
+        if (Math.abs(phi) <= HALF_PI) {
+            return principal(kind, k, nu, Math.sin(phi), Math.cos(phi), phi);
         }
-
-        double a = 0.0;
-        double b = phi;
-        double fa = integrand.applyAsDouble(a);
-        double fm = integrand.applyAsDouble(0.5 * (a + b));
-        double fb = integrand.applyAsDouble(b);
-        double whole = simpson(a, b, fa, fm, fb);
-        double tolerance = ABSOLUTE_TOLERANCE + RELATIVE_TOLERANCE * Math.abs(whole);
-        return adaptiveSimpson(integrand, a, b, fa, fm, fb, whole, tolerance, MAX_ADAPTIVE_DEPTH);
-    }
-
-    private static double adaptiveSimpson(DoubleUnaryOperator integrand,
-                                          double a,
-                                          double b,
-                                          double fa,
-                                          double fm,
-                                          double fb,
-                                          double whole,
-                                          double tolerance,
-                                          int depth) {
-        double midpoint = 0.5 * (a + b);
-        double leftMidpoint = 0.5 * (a + midpoint);
-        double rightMidpoint = 0.5 * (midpoint + b);
-
-        double fLeftMidpoint = integrand.applyAsDouble(leftMidpoint);
-        double fRightMidpoint = integrand.applyAsDouble(rightMidpoint);
-
-        double left = simpson(a, midpoint, fa, fLeftMidpoint, fm);
-        double right = simpson(midpoint, b, fm, fRightMidpoint, fb);
-        double delta = left + right - whole;
-
-        if (depth == 0 || Math.abs(delta) <= 15.0 * tolerance) {
-            return left + right + delta / 15.0;
+        double complete = switch (kind) {
+            case FIRST -> completeFirstKind(k);
+            case SECOND -> completeSecondKind(k);
+            case THIRD -> completeThirdKind(k, nu);
+        };
+        double periods = Math.rint(phi / Math.PI);
+        if (Math.abs(periods) >= 0x1.0p52) {
+            return 2.0 * periods * complete;
         }
-
-        double halfTolerance = 0.5 * tolerance;
-        return adaptiveSimpson(integrand, a, midpoint, fa, fLeftMidpoint, fm, left, halfTolerance, depth - 1)
-            + adaptiveSimpson(integrand, midpoint, b, fm, fRightMidpoint, fb, right, halfTolerance, depth - 1);
+        // Let sin/cos reduce the original angle accurately, especially near a pole.
+        double s = Math.sin(phi);
+        double c = Math.cos(phi);
+        if (((long) periods & 1L) != 0) {
+            s = -s;
+            c = -c;
+        }
+        if (c < 0.0) {
+            periods += Math.copySign(1.0, s);
+            s = -s;
+            c = -c;
+        }
+        return Math.fma(2.0 * periods, complete, principal(kind, k, nu, s, c, phi));
     }
 
-    private static double simpson(double a, double b, double fa, double fm, double fb) {
-        return (b - a) * (fa + 4.0 * fm + fb) / 6.0;
+    private static double principal(Kind kind, double k, double nu, double s, double c, double phi) {
+        double x = c * c;
+        double complementary = Math.fma(-k, k, 1.0);
+        // 1 - k² sin²(phi), without cancellation near the singular endpoint.
+        double y = Math.fma(complementary, s * s, x);
+        if (kind == Kind.THIRD) {
+            return thirdKind(k, nu, s, c, y, phi);
+        }
+        double first = s * rf(x, y, 1.0);
+        if (kind == Kind.FIRST) {
+            return first;
+        }
+        // Permute RD so all terms of E are positive for positive amplitudes.
+        return complementary * first + k * k * s
+            * (c / Math.sqrt(y) + complementary * s * s * rd(x, 1.0, y) / 3.0);
     }
 
-    private static double squaredSine(double theta) {
-        double sine = Math.sin(theta);
-        return sine * sine;
+    private static double thirdKind(double k, double nu, double s, double c, double y, double phi) {
+        double x = c * c;
+        double u = s * s;
+        double first = s * rf(x, y, 1.0);
+        if (nu == 0.0) {
+            return first;
+        }
+        if (nu < -1.0) {
+            // Transform to characteristic (k² - nu)/(1 - nu) to avoid RF - RJ cancellation.
+            double a = -nu;
+            double ratio = a / (1.0 + a);
+            // RJ has degree -3/2. Scale before dividing so even the smallest
+            // transformed complement and the squared RJ denominator stay normal.
+            double scale = a > 0x1p800 ? 0x1p128 : 1.0;
+            double h = scale * Math.fma(-k, k, 1.0) / (1.0 + a);
+            double angle = Math.atan(Math.sqrt(ratio * (k * k + a)) * s * c / Math.sqrt(y));
+            double correction = h * Math.sqrt(scale) * rj(scale * x, scale * y, scale, scale * x + h * u);
+            return first / (1.0 + a) + ratio * s * u * correction / 3.0
+                + Math.sqrt(ratio / (k * k + a)) * angle;
+        }
+        double p = nu <= 1.0 || u > 0.5 ? Math.fma(1.0 - nu, u, x) : Math.fma(-nu * s, s, 1.0);
+        if (nu > 1.0 && Math.abs(p) < 0.01 * x) {
+            p = poleDistance(nu, phi);
+        }
+        if (!(p > 0.0)) {
+            throw new IllegalArgumentException("incompleteThirdKind: real-valued domain requires 1 - nu sin^2(phi) > 0");
+        }
+        return first + (nu * s * s) * s * rj(x, y, 1.0, p) / 3.0;
+    }
+
+    // Near a pole even the sign of 1 - nu sin²(phi) can be lost in the
+    // rounded sine. Re-evaluate only this difference from the exact inputs.
+    private static double poleDistance(double nu, double phi) {
+        MathContext mc = new MathContext(48);
+        BigDecimal angle = new BigDecimal(phi);
+        BigDecimal negSquare = angle.multiply(angle, mc).negate();
+        BigDecimal sine = angle;
+        BigDecimal term = angle;
+        for (int i = 2; i <= 48; i += 2) {
+            term = term.multiply(negSquare, mc).divide(BigDecimal.valueOf(i * (i + 1)), mc);
+            BigDecimal next = sine.add(term, mc);
+            if (next.compareTo(sine) == 0) {
+                break;
+            }
+            sine = next;
+        }
+        return BigDecimal.ONE.subtract(new BigDecimal(nu).multiply(sine.multiply(sine, mc), mc)).doubleValue();
     }
 
     private static void validateModulus(double k, String functionName) {
@@ -224,30 +233,6 @@ final class EllipticIntegrals {
         if (!Double.isFinite(nu) || !(nu < 1.0)) {
             throw new IllegalArgumentException(functionName + ": characteristic must be finite with nu < 1: " + nu);
         }
-    }
-
-    private static void validateFirstAndSecondDomain(double modulusSquared, double phi, String functionName) {
-        double radicand = 1.0 - modulusSquared * squaredSine(phi);
-        if (!(radicand > 0.0)) {
-            throw new IllegalArgumentException(functionName + ": real-valued domain requires 1 - k^2 sin^2(phi) > 0");
-        }
-    }
-
-    private static void validateThirdIntegrand(double nu, double phi, String functionName) {
-        double poleDistance = 1.0 - nu * squaredSine(phi);
-        if (!(poleDistance > 0.0)) {
-            throw new IllegalArgumentException(functionName + ": real-valued domain requires 1 - nu sin^2(phi) > 0");
-        }
-    }
-
-    private static void validateIncompleteThirdDomain(double nu, double reducedPhi, long periods, String functionName) {
-        if (!Double.isFinite(nu)) {
-            throw new IllegalArgumentException(functionName + ": characteristic must be finite: " + nu);
-        }
-        if (periods != 0L && !(nu < 1.0)) {
-            throw new IllegalArgumentException(functionName + ": characteristic must satisfy nu < 1 when amplitude spans full periods: " + nu);
-        }
-        validateThirdIntegrand(nu, reducedPhi, functionName);
     }
 
 }

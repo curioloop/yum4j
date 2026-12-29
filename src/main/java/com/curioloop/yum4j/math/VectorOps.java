@@ -300,17 +300,18 @@ public final class VectorOps {
      */
     public static double[] cumSum(double[] dst, int dOff, double[] s, int sOff, int len) {
         if (len == 0) return dst;
-        dst[dOff] = s[sOff];
+        double prefix = dst[dOff] = s[sOff];
         int i = 1;
         for (; i + 3 < len; i += 4) {
             double s0 = s[sOff+i], s1 = s[sOff+i+1], s2 = s[sOff+i+2], s3 = s[sOff+i+3];
-            double d0 = dst[dOff+i-1] + s0;
+            double d0 = prefix + s0;
             double d1 = d0 + s1;
             double d2 = d1 + s2;
             double d3 = d2 + s3;
+            prefix = d3;
             dst[dOff+i] = d0; dst[dOff+i+1] = d1; dst[dOff+i+2] = d2; dst[dOff+i+3] = d3;
         }
-        for (; i < len; i++) dst[dOff+i] = dst[dOff+i-1] + s[sOff+i];
+        for (; i < len; i++) dst[dOff+i] = prefix += s[sOff+i];
         return dst;
     }
 
@@ -332,17 +333,18 @@ public final class VectorOps {
      */
     public static double[] cumProd(double[] dst, int dOff, double[] s, int sOff, int len) {
         if (len == 0) return dst;
-        dst[dOff] = s[sOff];
+        double prefix = dst[dOff] = s[sOff];
         int i = 1;
         for (; i + 3 < len; i += 4) {
             double s0 = s[sOff+i], s1 = s[sOff+i+1], s2 = s[sOff+i+2], s3 = s[sOff+i+3];
-            double d0 = dst[dOff+i-1] * s0;
+            double d0 = prefix * s0;
             double d1 = d0 * s1;
             double d2 = d1 * s2;
             double d3 = d2 * s3;
+            prefix = d3;
             dst[dOff+i] = d0; dst[dOff+i+1] = d1; dst[dOff+i+2] = d2; dst[dOff+i+3] = d3;
         }
-        for (; i < len; i++) dst[dOff+i] = dst[dOff+i-1] * s[sOff+i];
+        for (; i < len; i++) dst[dOff+i] = prefix *= s[sOff+i];
         return dst;
     }
 
@@ -363,10 +365,8 @@ public final class VectorOps {
  * <p>Species width is capped at 256-bit matching the BLAS gate, which avoids
  * AVX-512 frequency throttling on x86 while preserving NEON / AVX2 throughput.</p>
  *
- * <p>All kernels use two independent accumulators to hide FMA/ADD latency:
- * a single-chain accumulator bottlenecks at the pipeline depth of the floating
- * unit (3–5 cycles on most cores), while two independent chains let the core
- * keep both FP ports busy.</p>
+ * <p>Two independent accumulators hide FMA/ADD latency. Changing the number
+ * of chains also changes the rounding order, notably for cancelling sums.</p>
  */
 final class VectorOpsSIMD {
 

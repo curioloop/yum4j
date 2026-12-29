@@ -156,6 +156,18 @@ public final class Beta {
         return ibetaImp(a, b, x, false, true);
     }
 
+    /** Evaluates the regularized lower ratio for fixed shapes. Input and output may alias. */
+    public static void ibeta(double a, double b, double[] x, double[] out) {
+        Commons.checkOutput(x, out);
+        validateRegularizedParameters(a, b, 0.0, "ibeta");
+        // Both orientations of the large-shape fraction use the same Lanczos ratio.
+        double ratio = Math.min(a, b) >= 40.0 ? lanczosRatio(a, b) : Double.NaN;
+        for (int i = 0; i < x.length; i++) {
+            validateUnitInterval(x[i], "x");
+            out[i] = ibetaImpWithDerivative(a, b, x[i], false, true, false, ratio)._1();
+        }
+    }
+
     /**
      * Returns the regularized upper incomplete beta complement.
      *
@@ -263,9 +275,8 @@ public final class Beta {
             return new Double2(x, -Math.expm1(logX));
         }
         if (a == 0.5 && b == 0.5) {
-            double angle = 0.5 * Math.PI * p;
-            double s = Math.sin(angle);
-            double c = Math.cos(angle);
+            double s = Math.sin(HALF_PI * p);
+            double c = Math.sin(HALF_PI * (1.0 - p));
             return new Double2(s * s, c * c);
         }
         return ibetaInvImp(a, b, p, 1.0 - p, true);
@@ -462,7 +473,7 @@ public final class Beta {
     }
 
     private static double ibetaImp(double a, double b, double x, boolean inv, boolean normalised) {
-        return ibetaImpWithDerivative(a, b, x, inv, normalised, false)._1();
+        return ibetaImpWithDerivative(a, b, x, inv, normalised, false, Double.NaN)._1();
     }
 
     private static Double2 ibetaImpWithDerivative(double a,
@@ -470,7 +481,7 @@ public final class Beta {
                                                   double x,
                                                   boolean inv,
                                                   boolean normalised) {
-        return ibetaImpWithDerivative(a, b, x, inv, normalised, true);
+        return ibetaImpWithDerivative(a, b, x, inv, normalised, true, Double.NaN);
     }
 
     private static Double2 ibetaImpWithDerivative(double a,
@@ -478,7 +489,8 @@ public final class Beta {
                                                   double x,
                                                   boolean inv,
                                                   boolean normalised,
-                                                  boolean withDerivative) {
+                                                  boolean withDerivative,
+                                                  double ratio) {
         boolean invert = inv;
         double y = 1.0 - x;
 
@@ -496,19 +508,32 @@ public final class Beta {
 
         if (x == 0.0) {
             return betaResult(invert ? wholeValue(normalised, a, b) : 0.0,
-                normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
+                withDerivative && normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
                 withDerivative);
         }
         if (x == 1.0) {
             return betaResult(invert ? 0.0 : wholeValue(normalised, a, b),
-                normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
+                withDerivative && normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
                 withDerivative);
         }
         if ((a == 0.5) && (b == 0.5)) {
-            double p = invert ? Math.asin(Math.sqrt(y)) / HALF_PI : Math.asin(Math.sqrt(x)) / HALF_PI;
+            double tail = Math.asin(Math.sqrt(Math.min(x, y))) / HALF_PI;
+            double p = invert == (x > y) ? tail : 1.0 - tail;
             return betaResult(normalised ? p : p * Math.PI,
-                normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
+                withDerivative && normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
                 withDerivative);
+        }
+        if (x < Double.MIN_NORMAL && b * x < EPSILON && (!normalised || a != 1.0)) {
+            // The correction to B_x = x^a/a is O(b*x). Avoid rounding x times
+            // the Lanczos scale to a different subnormal before raising it to a.
+            double value = Math.pow(x, a) / a;
+            if (normalised) {
+                double beta = completeBeta(a, b);
+                value = value >= Double.MIN_NORMAL && beta >= Double.MIN_NORMAL && Double.isFinite(beta)
+                        ? value / beta : Math.exp(a * Math.log(x) - Math.log(a) - logBeta(a, b));
+            }
+            return betaResult(invert ? wholeValue(normalised, a, b) - value : value,
+                    withDerivative && normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN, withDerivative);
         }
         if (a == 1.0) {
             double tmp = a;
@@ -522,7 +547,7 @@ public final class Beta {
         if (b == 1.0) {
             if (a == 1.0) {
                 return betaResult(invert ? y : x,
-                    normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
+                    withDerivative && normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
                     withDerivative);
             }
             double p;
@@ -532,11 +557,12 @@ public final class Beta {
                 p = invert ? -powm1(x, a) : Math.pow(x, a);
             }
             return betaResult(normalised ? p : p / a,
-                normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
+                withDerivative && normalised ? ibetaDerivativeImp(a, b, x) : Double.NaN,
                 withDerivative);
         }
 
         double fract;
+        double powerTerm = Double.NaN;
         if (Math.min(a, b) <= 1.0) {
             if (x > 0.5) {
                 double tmp = a;
@@ -656,7 +682,7 @@ public final class Beta {
                         invert = false;
                     }
                 } else {
-                    fract = ibetaFraction2(a, b, x, y, false);
+                    fract = ibetaFraction2(a, b, x, y, ibetaPowerTerms(a, b, x, y, false));
                 }
             } else {
                 boolean useAsym = false;
@@ -677,19 +703,32 @@ public final class Beta {
                 if (useAsym) {
                     fract = ibetaLargeAB(a, b, x, y, invert, normalised);
                     if (fract * EPSILON < powers) {
-                        fract = ibetaFraction2(a, b, x, y, normalised);
+                        powerTerm = ibetaPowerTerms(a, b, x, y, normalised, ratio);
+                        fract = ibetaFraction2(a, b, x, y, powerTerm);
                     } else {
                         invert = false;
                     }
                 } else {
-                    fract = ibetaFraction2(a, b, x, y, normalised);
+                    powerTerm = ibetaPowerTerms(a, b, x, y, normalised, ratio);
+                    fract = ibetaFraction2(a, b, x, y, powerTerm);
                 }
             }
         }
 
-        return betaResult(invert ? wholeValue(normalised, a, b) - fract : fract,
-            normalised ? ibetaDerivativeFromTransformedInputs(a, b, x, y) : Double.NaN,
-            withDerivative);
+        // The small-b expansion and the series can underflow before the final scaling.
+        if (fract < Double.MIN_NORMAL && fract >= 0.0 && !invert && a * y > b * x && a > 1.0) {
+            double logPower = a * Math.log(x) + b * Math.log(y);
+            if (normalised) logPower -= logBeta(a, b);
+            if (logPower > LOG_MIN_VALUE - 1.0) {
+                fract = Math.exp(logPower - Math.log(fractionDenominator(a, b, x, y)));
+            }
+        }
+        double derivative = Double.NaN;
+        if (withDerivative && normalised) {
+            if (Double.isNaN(powerTerm)) powerTerm = ibetaPowerTerms(a, b, x, y, true);
+            derivative = derivativeFromPowerTerm(powerTerm, x, y);
+        }
+        return betaResult(invert ? wholeValue(normalised, a, b) - fract : fract, derivative, withDerivative);
     }
 
     private static double evaluateSeriesBranch(double a,
@@ -725,7 +764,41 @@ public final class Beta {
             return Double.MAX_VALUE / 2.0;
         }
 
-        return ibetaDerivativeFromTransformedInputs(a, b, x, 1.0 - x);
+        if (a == 1.0) return multiplyExpLog(b, (b - 1.0) * Math.log1p(-x));
+        if (b == 1.0) {
+            double factor = Math.pow(x, a - 1.0);
+            return factor >= Double.MIN_NORMAL && Double.isFinite(factor) ? a * factor
+                    : Math.exp(Math.log(a) + (a - 1.0) * Math.log(x));
+        }
+        double y = 1.0 - x;
+        double power = ibetaPowerTerms(a, b, x, y, true);
+        if (power < Double.MIN_NORMAL || x < Double.MIN_NORMAL) {
+            // The density may be normal even when x^a (1-x)^b / B(a,b) vanishes.
+            if (b * x < EPSILON && a <= 1.5) {
+                double beta = completeBeta(a, b);
+                double factor = Math.pow(x, a - 1.0);
+                if (Double.isFinite(factor) && beta >= Double.MIN_NORMAL && Double.isFinite(beta)) return factor / beta;
+            }
+            double logDensity = (a - 1.0) * Math.log(x) + (b - 1.0) * Math.log1p(-x) - logBeta(a, b);
+            return Math.exp(logDensity);
+        }
+        return derivativeFromPowerTerm(power, x, y);
+    }
+
+    private static double logBeta(double a, double b) {
+        // Logarithmic form of completeBeta without forming a potentially tiny B
+        // or subtracting two nearly equal log-gamma values for unequal shapes.
+        double large = Math.max(a, b);
+        double small = Math.min(a, b);
+        if (small < Double.MIN_NORMAL) {
+            return Math.log(large + small) - Math.log(small) + logBeta(large, 1.0 + small);
+        }
+        double gh = g() - 0.5;
+        double cgh = large + small + gh;
+        return -Math.log(lanczosRatio(large, small))
+                + (large - 0.5) * Math.log1p(-small / cgh)
+                + (small - 0.5) * Math.log((small + gh) / cgh)
+                + 0.5 * (1.0 - Math.log(cgh));
     }
 
     private static double wholeValue(boolean normalised, double a, double b) {
@@ -736,8 +809,7 @@ public final class Beta {
         return new Double2(value, withDerivative ? derivative : Double.NaN);
     }
 
-    private static double ibetaDerivativeFromTransformedInputs(double a, double b, double x, double y) {
-        double derivative = ibetaPowerTerms(a, b, x, y, true);
+    private static double derivativeFromPowerTerm(double derivative, double x, double y) {
         double divisor = x * y;
         if (derivative != 0.0) {
             if (Double.MAX_VALUE * divisor < derivative) {
@@ -749,7 +821,11 @@ public final class Beta {
     }
 
     private static double ibetaPowerTerms(double a, double b, double x, double y, boolean normalised) {
-        return ibetaPowerTerms(a, b, x, y, normalised, 1.0);
+        return ibetaPowerTerms(a, b, x, y, normalised, Double.NaN);
+    }
+
+    private static double lanczosRatio(double a, double b) {
+        return lanczosSumExpGScaled(a + b) / (lanczosSumExpGScaled(a) * lanczosSumExpGScaled(b));
     }
 
     private static double ibetaPowerTerms(double a,
@@ -757,9 +833,9 @@ public final class Beta {
                                           double x,
                                           double y,
                                           boolean normalised,
-                                          double prefix) {
+                                          double cachedRatio) {
         if (!normalised) {
-            return prefix * Math.pow(x, a) * Math.pow(y, b);
+            return Math.pow(x, a) * Math.pow(y, b);
         }
 
         double c = a + b;
@@ -771,10 +847,8 @@ public final class Beta {
         if ((a < Double.MIN_NORMAL) || (b < Double.MIN_NORMAL)) {
             result = 0.0;
         } else {
-            result = lanczosSumExpGScaled(c)
-                / (lanczosSumExpGScaled(a) * lanczosSumExpGScaled(b));
+            result = Double.isNaN(cachedRatio) ? lanczosRatio(a, b) : cachedRatio;
         }
-        result *= prefix;
         result *= Math.sqrt(bgh / Math.E);
         result *= Math.sqrt(agh / cgh);
 
@@ -858,15 +932,8 @@ public final class Beta {
         if (result == 0.0) {
             return 0.0;
         }
-        if ((exponentLog <= LOG_MIN_VALUE) || (exponentLog >= LOG_MAX_VALUE)) {
-            double total = Math.log(result) + exponentLog;
-            if (total <= LOG_MIN_VALUE) {
-                return 0.0;
-            }
-            if (total >= LOG_MAX_VALUE) {
-                return Double.POSITIVE_INFINITY;
-            }
-            return Math.exp(total);
+        if ((exponentLog <= Math.log(Double.MIN_NORMAL)) || (exponentLog >= LOG_MAX_VALUE)) {
+            return Math.exp(Math.log(result) + exponentLog);
         }
         return result * Math.exp(exponentLog);
     }
@@ -940,11 +1007,14 @@ public final class Beta {
         throw new IllegalStateException("ibeta series did not converge");
     }
 
-    private static double ibetaFraction2(double a, double b, double x, double y, boolean normalised) {
-        double result = ibetaPowerTerms(a, b, x, y, normalised);
+    private static double ibetaFraction2(double a, double b, double x, double y, double result) {
         if (result == 0.0) {
             return 0.0;
         }
+        return result / fractionDenominator(a, b, x, y);
+    }
+
+    private static double fractionDenominator(double a, double b, double x, double y) {
         ContinuedFraction fraction = ContinuedFraction.evaluateFractionB(
             i -> ibetaFraction(a, b, x, y, i),
             CONTINUED_FRACTION_EPSILON,
@@ -952,7 +1022,7 @@ public final class Beta {
         if (!fraction.converged()) {
             throw new IllegalStateException("Continued fraction did not converge for ibeta fraction2");
         }
-        return result / fraction.value();
+        return fraction.value();
     }
 
     private static double ibetaAStep(double a, double b, double x, double y, int k, boolean normalised) {
@@ -1116,9 +1186,38 @@ public final class Beta {
         if (p == 0.0) {
             return new Double2(0.0, 1.0);
         }
+        if (a == b && p == q) return new Double2(0.5, 0.5);
+        if (a == b && Math.abs(p - 0.5) <= EPSILON) {
+            // Symmetry makes the quadratic term at the median vanish. Use the
+            // smaller tail since the other probability may already round to 0.5.
+            double shift = (0.5 - Math.min(p, q)) / ibetaDerivativeImp(a, b, 0.5);
+            if (shift <= Math.sqrt(EPSILON)) {
+                return p < q ? new Double2(0.5 - shift, 0.5 + shift) : new Double2(0.5 + shift, 0.5 - shift);
+            }
+        }
+        if (a != 1.0 && b != 1.0 && (Math.min(p, q) < EPSILON || Math.min(a, b) < 0.125)) {
+            // For very small shapes even a large probability can have a subnormal
+            // quantile. Check both coordinates before clamping the Halley bracket.
+            double logB = logBeta(a, b);
+            double lx = ((p <= q ? Math.log(p) : Math.log1p(-q)) + Math.log(a) + logB) / a;
+            double ly = ((q <= p ? Math.log(q) : Math.log1p(-p)) + Math.log(b) + logB) / b;
+            if (useLeadingTerm(p, lx, b)) {
+                double tail = inverseLeadingTerm(a, b, p, lx);
+                return new Double2(tail, 1.0 - tail);
+            }
+            if (useLeadingTerm(q, ly, a)) {
+                double tail = inverseLeadingTerm(b, a, q, ly);
+                return new Double2(1.0 - tail, tail);
+            }
+            if (p < Math.sqrt(Double.MIN_NORMAL)) return inverseLogTail(a, b, p, logB, lx);
+            if (q < Math.sqrt(Double.MIN_NORMAL)) {
+                Double2 pair = inverseLogTail(b, a, q, logB, ly);
+                return new Double2(pair._2(), pair._1());
+            }
+        }
         if (a == 1.0) {
             if (b == 1.0) {
-                return new Double2(p, 1.0 - p);
+                return new Double2(p, q);
             }
             double tmp = a;
             a = b;
@@ -1284,17 +1383,14 @@ public final class Beta {
                 double a2 = a * a;
                 double a3 = a2 * a;
                 double b2 = b * b;
-                double[] terms = new double[5];
-                terms[0] = 0.0;
-                terms[1] = 1.0;
-                terms[2] = bm1 / ap1;
+                double c2 = bm1 / ap1;
                 ap1 *= ap1;
-                terms[3] = bm1 * (3.0 * a * b + 5.0 * b + a2 - a - 4.0) / (2.0 * (a + 2.0) * ap1);
+                double c3 = bm1 * (3.0 * a * b + 5.0 * b + a2 - a - 4.0) / (2.0 * (a + 2.0) * ap1);
                 ap1 *= (a + 1.0);
-                terms[4] = bm1 * (33.0 * a * b2 + 31.0 * b2 + 8.0 * a2 * b2 - 30.0 * a * b - 47.0 * b
+                double c4 = bm1 * (33.0 * a * b2 + 31.0 * b2 + 8.0 * a2 * b2 - 30.0 * a * b - 47.0 * b
                     + 11.0 * a2 * b + 6.0 * a3 * b + 18.0 + 4.0 * a - a3 + a2 * a2 - 10.0 * a2)
                     / (3.0 * (a + 3.0) * (a + 2.0) * ap1);
-                x = evaluatePolynomial(terms, x);
+                x = HornerPoly.poly5(x, 0.0, 1.0, c2, c3, c4);
             }
             if (x > xs) {
                 x = xs;
@@ -1370,7 +1466,7 @@ public final class Beta {
         if ((x < 1.0e-50) && ((a < 1.0) || (b < 1.0))) {
             digits = (digits * 3) / 2;
         }
-        x = RootIterators.halleyIterate((root, evaluation) -> ibetaRoot(rootA, rootB, target, rootInvert, root, evaluation),
+        x = RootIterators.halleyIterate(new RootIterators.HalleyEquation(Beta::ibetaRoot, rootA, rootB, target, rootInvert),
             x,
             lower,
             upper,
@@ -1382,6 +1478,57 @@ public final class Beta {
             x = 0.0;
         }
         return invert ? new Double2(1.0 - x, x) : new Double2(x, 1.0 - x);
+    }
+
+    private static boolean useLeadingTerm(double p, double logX, double b) {
+        // Inverting I_x ~ x^a / (a B(a,b)) omits a relative correction
+        // (b-1)x/(a+1). Keep the ordinary refinement whenever it is reliable.
+        return (p < EPSILON || logX < Math.log(Double.MIN_NORMAL))
+                && logX + Math.log(Math.max(1.0, b)) < Math.log(EPSILON);
+    }
+
+    private static double inverseLeadingTerm(double a, double b, double p, double logX) {
+        // As in Boost's small-tail initializer, use a direct power when its
+        // base is normal. Correct the rounded reciprocal before exponentiation
+        // error is amplified by the potentially large logarithm.
+        if (logX < Math.log(Double.MIN_NORMAL)) return Math.exp(logX);
+        double base = p * (a * completeBeta(a, b));
+        if (base < Double.MIN_NORMAL || !Double.isFinite(base)) return Math.exp(logX);
+        double exponent = 1.0 / a;
+        return Math.pow(base, exponent) * Math.exp(Math.fma(-a, exponent, 1.0) * logX);
+    }
+
+    // For extreme probabilities solve log I_x = log p in u = log(x/(1-x)).
+    // Since I_x = x^a (1-x)^b / (B(a,b) D), the derivative wrt u is D,
+    // the same continued-fraction denominator used for the forward evaluation.
+    private static Double2 inverseLogTail(double a, double b, double p, double logB, double logX) {
+        double logP = Math.log(p);
+        double lo = LOG_MIN_VALUE - 1.0;
+        double hi = Math.log(a) - Math.log(b);
+        // Start on the small-tail side of the mean, away from the slow
+        // convergence region of the fraction for very asymmetric shapes.
+        double u = Math.min(hi - 1.0, logX - Math.log(-Math.expm1(logX)));
+        for (int i = 0; i < MAX_ITERATIONS; ++i) {
+            double e = Math.exp(-Math.abs(u));
+            double small = e / (1.0 + e);
+            double x = u < 0 ? small : 1.0 - small;
+            double y = u < 0 ? 1.0 - small : small;
+            double d = fractionDenominator(a, b, x, y);
+            double logScale = Math.log1p(e);
+            double residual = a * (Math.min(u, 0.0) - logScale)
+                    + b * (Math.min(-u, 0.0) - logScale) - logB - Math.log(d) - logP;
+            if (!Double.isFinite(residual)) {
+                throw new ArithmeticException("ibetaInv: non-finite log-tail residual");
+            }
+            if (Math.abs(residual) <= 2.0 * Math.ulp(logP)) return new Double2(x, y);
+            if (residual < 0) lo = u;
+            else hi = u;
+            double next = u - residual / d;
+            if (!(next > lo && next < hi)) next = (lo + hi) / 2.0;
+            if (next == u) return new Double2(x, y);
+            u = next;
+        }
+        throw new ArithmeticException("ibetaInv: log-tail iteration failed to converge");
     }
 
     private static double ibetaInvAbImp(double b,
@@ -1449,35 +1596,26 @@ public final class Beta {
         double eta0 = Normal.erfcInv(2.0 * z);
         eta0 /= -Math.sqrt(a / 2.0);
 
-        double[] terms = {eta0, 0.0, 0.0, 0.0};
-        double[] workspace = new double[7];
         double B = b - a;
         double B2 = B * B;
         double B3 = B2 * B;
 
-        workspace[0] = -B * SQRT_TWO / 2.0;
-        workspace[1] = (1.0 - 2.0 * B) / 8.0;
-        workspace[2] = -(B * SQRT_TWO / 48.0);
-        workspace[3] = -1.0 / 192.0;
-        workspace[4] = -B * SQRT_TWO / 3840.0;
-        terms[1] = evaluatePolynomial(workspace, eta0, 5);
-
-        workspace[0] = B * SQRT_TWO * (3.0 * B - 2.0) / 12.0;
-        workspace[1] = (20.0 * B2 - 12.0 * B + 1.0) / 128.0;
-        workspace[2] = B * SQRT_TWO * (20.0 * B - 1.0) / 960.0;
-        workspace[3] = (16.0 * B2 + 30.0 * B - 15.0) / 4608.0;
-        workspace[4] = B * SQRT_TWO * (21.0 * B + 32.0) / 53760.0;
-        workspace[5] = (-32.0 * B2 + 63.0) / 368640.0;
-        workspace[6] = -B * SQRT_TWO * (120.0 * B + 17.0) / 25804480.0;
-        terms[2] = evaluatePolynomial(workspace, eta0, 7);
-
-        workspace[0] = B * SQRT_TWO * (-75.0 * B2 + 80.0 * B - 16.0) / 480.0;
-        workspace[1] = (-1080.0 * B3 + 868.0 * B2 - 90.0 * B - 45.0) / 9216.0;
-        workspace[2] = B * SQRT_TWO * (-1190.0 * B2 + 84.0 * B + 373.0) / 53760.0;
-        workspace[3] = (-2240.0 * B3 - 2508.0 * B2 + 2100.0 * B - 165.0) / 368640.0;
-        terms[3] = evaluatePolynomial(workspace, eta0, 4);
-
-        double eta = evaluatePolynomial(terms, 1.0 / a);
+        double t1 = HornerPoly.poly5(eta0, -B * SQRT_TWO / 2.0, (1.0 - 2.0 * B) / 8.0,
+            -(B * SQRT_TWO / 48.0), -1.0 / 192.0, -B * SQRT_TWO / 3840.0);
+        double t2 = HornerPoly.poly7(eta0,
+            B * SQRT_TWO * (3.0 * B - 2.0) / 12.0,
+            (20.0 * B2 - 12.0 * B + 1.0) / 128.0,
+            B * SQRT_TWO * (20.0 * B - 1.0) / 960.0,
+            (16.0 * B2 + 30.0 * B - 15.0) / 4608.0,
+            B * SQRT_TWO * (21.0 * B + 32.0) / 53760.0,
+            (-32.0 * B2 + 63.0) / 368640.0,
+            -B * SQRT_TWO * (120.0 * B + 17.0) / 25804480.0);
+        double t3 = HornerPoly.poly4(eta0,
+            B * SQRT_TWO * (-75.0 * B2 + 80.0 * B - 16.0) / 480.0,
+            (-1080.0 * B3 + 868.0 * B2 - 90.0 * B - 45.0) / 9216.0,
+            B * SQRT_TWO * (-1190.0 * B2 + 84.0 * B + 373.0) / 53760.0,
+            (-2240.0 * B3 - 2508.0 * B2 + 2100.0 * B - 165.0) / 368640.0);
+        double eta = HornerPoly.poly4(1.0 / a, eta0, t1, t2, t3);
         double eta2 = eta * eta;
         double c = -Math.exp(-eta2 / 2.0);
         double x = eta2 == 0.0 ? 0.5 : (1.0 + eta * Math.sqrt((1.0 + c) / eta2)) / 2.0;
@@ -1495,8 +1633,6 @@ public final class Beta {
 
         double s = Math.sin(theta);
         double c = Math.cos(theta);
-        double[] terms = {eta0, 0.0, 0.0, 0.0};
-        double[] workspace = new double[6];
         double sc = s * c;
         double sc2 = sc * sc;
         double sc3 = sc2 * sc;
@@ -1505,25 +1641,22 @@ public final class Beta {
         double sc6 = sc3 * sc3;
         double sc7 = sc4 * sc3;
 
-        workspace[0] = (2.0 * s * s - 1.0) / (3.0 * s * c);
-        workspace[1] = -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_1, s) / (36.0 * sc2);
-        workspace[2] = evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_2, s) / (1620.0 * sc3);
-        workspace[3] = -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_3, s) / (6480.0 * sc4);
-        workspace[4] = evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_4, s) / (90720.0 * sc5);
-        terms[1] = evaluatePolynomial(workspace, eta0, 5);
-
-        workspace[0] = -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_5, s) / (405.0 * sc3);
-        workspace[1] = evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_6, s) / (2592.0 * sc4);
-        workspace[2] = -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_7, s) / (204120.0 * sc5);
-        workspace[3] = -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_8, s) / (2099520.0 * sc6);
-        terms[2] = evaluatePolynomial(workspace, eta0, 4);
-
-        workspace[0] = evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_9, s) / (102060.0 * sc5);
-        workspace[1] = -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_10, s) / (20995200.0 * sc6);
-        workspace[2] = evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_11, s) / (36741600.0 * sc7);
-        terms[3] = evaluatePolynomial(workspace, eta0, 3);
-
-        double eta = evaluatePolynomial(terms, 1.0 / r);
+        double t1 = HornerPoly.poly5(eta0,
+            (2.0 * s * s - 1.0) / (3.0 * s * c),
+            -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_1, s) / (36.0 * sc2),
+            evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_2, s) / (1620.0 * sc3),
+            -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_3, s) / (6480.0 * sc4),
+            evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_4, s) / (90720.0 * sc5));
+        double t2 = HornerPoly.poly4(eta0,
+            -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_5, s) / (405.0 * sc3),
+            evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_6, s) / (2592.0 * sc4),
+            -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_7, s) / (204120.0 * sc5),
+            -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_8, s) / (2099520.0 * sc6));
+        double t3 = Math.fma(Math.fma(
+            evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_11, s) / (36741600.0 * sc7), eta0,
+            -evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_10, s) / (20995200.0 * sc6)), eta0,
+            evaluateEvenPolynomial(TEMME_METHOD2_COEFFS_9, s) / (102060.0 * sc5));
+        double eta = HornerPoly.poly4(1.0 / r, eta0, t1, t2, t3);
         double s2 = s * s;
         double c2 = c * c;
         double alpha = (c / s) * (c / s);
@@ -1531,21 +1664,15 @@ public final class Beta {
 
         double x;
         if (Math.abs(eta) < 0.7) {
-            workspace[0] = s2;
-            workspace[1] = s * c;
-            workspace[2] = (1.0 - 2.0 * workspace[0]) / 3.0;
-            workspace[3] = evaluatePolynomial(TEMME_METHOD2_SMALL_ETA_COEFFS, workspace[0]) / (36.0 * s * c);
-            workspace[4] = evaluatePolynomial(TEMME_METHOD2_COEFFS_2, workspace[0]) / (270.0 * workspace[0] * c * c);
-            x = evaluatePolynomial(workspace, eta, 5);
+            x = HornerPoly.poly5(eta, s2, sc, (1.0 - 2.0 * s2) / 3.0,
+                evaluatePolynomial(TEMME_METHOD2_SMALL_ETA_COEFFS, s2) / (36.0 * s * c),
+                evaluatePolynomial(TEMME_METHOD2_COEFFS_2, s2) / (270.0 * s2 * c * c));
         } else {
             double u = Math.exp(lu);
-            workspace[0] = u;
-            workspace[1] = alpha;
-            workspace[2] = 0.0;
-            workspace[3] = 3.0 * alpha * (3.0 * alpha + 1.0) / 6.0;
-            workspace[4] = 4.0 * alpha * (4.0 * alpha + 1.0) * (4.0 * alpha + 2.0) / 24.0;
-            workspace[5] = 5.0 * alpha * (5.0 * alpha + 1.0) * (5.0 * alpha + 2.0) * (5.0 * alpha + 3.0) / 120.0;
-            x = evaluatePolynomial(workspace, u, 6);
+            x = HornerPoly.poly6(u, u, alpha, 0.0,
+                3.0 * alpha * (3.0 * alpha + 1.0) / 6.0,
+                4.0 * alpha * (4.0 * alpha + 1.0) * (4.0 * alpha + 2.0) / 24.0,
+                5.0 * alpha * (5.0 * alpha + 1.0) * (5.0 * alpha + 2.0) * (5.0 * alpha + 3.0) / 120.0);
             if ((x - s2) * eta < 0.0) {
                 x = 1.0 - x;
             }
@@ -1635,12 +1762,7 @@ public final class Beta {
         evaluation[1] = (1.0 / x) - (a / y);
     }
 
-    private static void ibetaRoot(double a,
-                                  double b,
-                                  double target,
-                                  boolean invert,
-                                  double x,
-                                  double[] evaluation) {
+    private static Double3 ibetaRoot(double a, double b, double target, boolean invert, double x) {
         double y = 1.0 - x;
         Double2 valueAndDerivative = ibetaImpWithDerivative(a, b, x, invert, true);
         double functionValue = valueAndDerivative._1() - target;
@@ -1660,9 +1782,7 @@ public final class Beta {
         if (firstDerivative == 0.0) {
             firstDerivative = (invert ? -1.0 : 1.0) * Double.MIN_NORMAL * 64.0;
         }
-        evaluation[0] = functionValue;
-        evaluation[1] = firstDerivative;
-        evaluation[2] = secondDerivative;
+        return new Double3(functionValue, firstDerivative, secondDerivative);
     }
 
     private static double betaInvAbValue(double b,

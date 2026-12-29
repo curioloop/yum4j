@@ -9,6 +9,50 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BetaTest {
 
     @Test
+    void densityDoesNotUnderflowBeforeDivision() {
+        double x = Double.MIN_VALUE;
+        assertEquals(0.5, Beta.ibetaDerivative(1, 0.5, x));
+        assertEquals(0.5 / Math.sqrt(x), Beta.ibetaDerivative(0.5, 1, x));
+        assertEquals(1.5 * Math.sqrt(x), Beta.ibetaDerivative(1.5, 1, x));
+        // Boost.Multiprecision MPFR, 65 decimal digits.
+        assertEquals(6.404353148018359e-160, Beta.ibetaDerivative(1.5, 40, x), 3e-174);
+        assertEquals(1.7678438019003812e-315, Beta.ibetaDerivative(200, 100.5, 0.01), Double.MIN_VALUE);
+    }
+
+    @Test
+    void tailsKeepTheirSignificantDigitsAtBothEndpoints() {
+        assertEquals(0.0005962745897174353, Beta.ibeta(0.01, 4.5, Double.MIN_VALUE), 3e-18);
+        assertEquals(0.99999999329212075, Beta.ibeta(0.5, 0.5, Math.nextDown(1.0)), Math.ulp(1.0));
+        assertEquals(0.99999999993633804, Beta.ibetac(0.5, 0.5, 1e-20), Math.ulp(1.0));
+        assertEquals(Double.MIN_VALUE, Beta.beta(1, 0.5, Double.MIN_VALUE));
+        assertEquals(8.8637179885892147e-312, Beta.beta(512.25, 0.5, 0.25), Double.MIN_VALUE);
+        assertEquals(7.3749e-320, Beta.ibeta(2390.6371514797065, 12.477851190060049, 0.718313644019504),
+                Double.MIN_VALUE);
+    }
+
+    @Test
+    void inverseRetainsSmallCoordinateWhenOtherRoundsToOne() {
+        assertEquals(1e-100, Beta.ibetacInvComplement(1, 1, 1e-100)._2());
+        double tiny = 2.0949755601395278e-37;
+        assertEquals(tiny, Beta.ibetaInv(2.75, 2.75, 1e-100), 4e-51);
+        Double2 pair = Beta.ibetacInvComplement(2.75, 2.75, 1e-100);
+        assertEquals(1, pair._1());
+        assertEquals(tiny, pair._2(), 4e-51);
+        assertEquals(1, Beta.ibetacInv(2.75, 4.5, 1e-100));
+        assertEquals(0, Beta.ibetaInv(0.01, 40, 1e-6));
+        assertEquals(0, Beta.ibetaInv(0.0001, 3.5, 0.8));
+        assertEquals(3.98945607969096e-317, Beta.ibetaInv(0.0001, 10, 0.93), Double.MIN_VALUE);
+        assertEquals(1.4357547668146625e-320, Beta.ibetaInv(0.5, 0.75, 1e-160), Double.MIN_VALUE);
+        assertEquals(8.9657448189521804e-05, Beta.ibetaInv(100, 200, Double.MIN_VALUE), 3e-18);
+        assertEquals(0.47676235990896104, Beta.ibetaInv(1000, 0.5, Double.MIN_VALUE), 2e-15);
+        assertEquals(0.48015386358772605, Beta.ibetaInv(1000, 0.01, Double.MIN_VALUE), 2e-15);
+        assertEquals(0.00044982285622155265, Beta.ibetaInv(100, 40, 1e-300), 1e-17);
+        assertEquals(0.5, Beta.ibetaInv(0.01, 0.01, 0.5));
+        assertEquals(0.50000000000000566, Beta.ibetaInv(0.01, 0.01, Math.nextUp(0.5)), Math.ulp(0.5));
+        assertEquals(0.49999999999999439, Beta.ibetacInv(0.01, 0.01, Math.nextUp(0.5)), Math.ulp(0.5));
+    }
+
+    @Test
     void completeAndIncompleteClosedFormsMatch() {
         assertEquals(Math.PI, Beta.beta(0.5, 0.5), 1.0e-15);
         assertEquals(1.0 / 12.0, Beta.beta(2.0, 3.0), 1.0e-15);

@@ -5,6 +5,7 @@ final class Recurrences {
     private static final double BESSEL_SEED_EPSILON = 2.0 * Math.ulp(1.0);
     private static final int BESSEL_MAX_SEED_ITERATIONS = 100000;
     private static final double RECURRENCE_RESCALE_MARGIN = 2048.0;
+    private static final long MAX_LOG_SCALE = (long) Math.log(Double.MAX_VALUE);
 
     private Recurrences() {
     }
@@ -177,234 +178,113 @@ final class Recurrences {
         throw new IllegalStateException("Continued fraction did not converge for " + context);
     }
 
-    static double oneFOneApplyForwardOnA(double a,
-                                         double b,
-                                         double z,
-                                         int steps,
-                                         double first,
-                                         double second,
-                                         long[] logScalingHolder,
-                                         double[] previousHolder) {
+    /** Both adjacent values share the factor exp(logScale). */
+    value record Step(double previous, double value, long logScale) {}
+
+    // Use the same two products for the scale check and the update. Only the
+    // uncommon rescale path needs to multiply again, after scaling both inputs.
+    private static Step oneFOneStep(Double3 coefficient, Step step, boolean backward) {
+        double first = step.previous();
+        double second = step.value();
+        long total = step.logScale();
+        double denominator = backward ? -coefficient._1() : -coefficient._3();
+        double firstRatio = (backward ? coefficient._3() : coefficient._1()) / denominator;
+        double secondRatio = coefficient._2() / denominator;
+        double firstTerm = firstRatio * first;
+        double secondTerm = secondRatio * second;
+        if (shouldRescaleRecurrenceTerm(firstTerm) || shouldRescaleRecurrenceTerm(secondTerm)) {
+            // A zero second seed has no logarithm. For subnormals, cap the
+            // upward scale so exp(-logScale) itself stays finite.
+            double magnitude = Math.abs(second);
+            if (magnitude < Double.MIN_NORMAL || magnitude < Math.abs(first) / Double.MAX_VALUE) {
+                magnitude = Math.max(magnitude, Math.abs(first));
+            }
+            long logScale = magnitude == 0.0 ? 0L : Math.max(-MAX_LOG_SCALE, (long) Math.log(magnitude));
+            if (logScale != 0L) {
+                double scale = Math.exp(-logScale);
+                second *= scale;
+                first *= scale;
+                total += logScale;
+                firstTerm = firstRatio * first;
+                secondTerm = secondRatio * second;
+            }
+        }
+        return new Step(second, firstTerm + secondTerm, total);
+    }
+
+    static double oneFOneBackwardSmallBStep(double a, double b, double z, double first, double second) {
+        Double3 c = oneFOneCoefficientOnSmallB(a, b, z, 1, 0);
+        return (c._2() / -c._1()) * second + (c._3() / -c._1()) * first;
+    }
+
+    static Step oneFOneApplyForwardOnA(double a, double b, double z, int steps,
+                                       double first, double second) {
+        Step pair = new Step(first, second, 0L);
         for (int k = 0; k < steps; k++) {
             Double3 coefficient = oneFOneCoefficientOnA(a, b, z, k);
-            if (logScalingHolder != null
-                && (shouldRescaleRecurrenceTerm(first, coefficient._1() / coefficient._3())
-                || shouldRescaleRecurrenceTerm(second, coefficient._2() / coefficient._3()))) {
-                long logScale = (long) Math.log(Math.abs(second));
-                if (logScale != 0L) {
-                    double scale = Math.exp(-logScale);
-                    second *= scale;
-                    first *= scale;
-                    logScalingHolder[0] += logScale;
-                }
-            }
-            double third = (coefficient._1() / -coefficient._3()) * first
-                + (coefficient._2() / -coefficient._3()) * second;
-            first = second;
-            second = third;
+            pair = oneFOneStep(coefficient, pair, false);
         }
-        if (previousHolder != null) {
-            previousHolder[0] = first;
-        }
-        return second;
+        return pair;
     }
 
-    static double oneFOneApplyForwardOnB(double a,
-                                         double b,
-                                         double z,
-                                         int steps,
-                                         double first,
-                                         double second,
-                                         long[] logScalingHolder,
-                                         double[] previousHolder) {
+    static Step oneFOneApplyForwardOnB(double a, double b, double z, int steps,
+                                       double first, double second) {
+        Step pair = new Step(first, second, 0L);
         for (int k = 0; k < steps; k++) {
             Double3 coefficient = oneFOneCoefficientOnB(a, b, z, k);
-            if (logScalingHolder != null
-                && (shouldRescaleRecurrenceTerm(first, coefficient._1() / coefficient._3())
-                || shouldRescaleRecurrenceTerm(second, coefficient._2() / coefficient._3()))) {
-                long logScale = (long) Math.log(Math.abs(second));
-                if (logScale != 0L) {
-                    double scale = Math.exp(-logScale);
-                    second *= scale;
-                    first *= scale;
-                    logScalingHolder[0] += logScale;
-                }
-            }
-            double third = (coefficient._1() / -coefficient._3()) * first
-                + (coefficient._2() / -coefficient._3()) * second;
-            first = second;
-            second = third;
+            pair = oneFOneStep(coefficient, pair, false);
         }
-        if (previousHolder != null) {
-            previousHolder[0] = first;
-        }
-        return second;
+        return pair;
     }
 
-    static double oneFOneApplyForwardOnAAndB(double a,
-                                             double b,
-                                             double z,
-                                             int offset,
-                                             int steps,
-                                             double first,
-                                             double second,
-                                             long[] logScalingHolder,
-                                             double[] previousHolder) {
+    static Step oneFOneApplyForwardOnAAndB(double a, double b, double z, int offset, int steps,
+                                           double first, double second) {
+        Step pair = new Step(first, second, 0L);
         for (int k = 0; k < steps; k++) {
             Double3 coefficient = oneFOneCoefficientOnAAndB(a, b, z, offset, k);
-            if (logScalingHolder != null
-                && (shouldRescaleRecurrenceTerm(first, coefficient._1() / coefficient._3())
-                || shouldRescaleRecurrenceTerm(second, coefficient._2() / coefficient._3()))) {
-                long logScale = (long) Math.log(Math.abs(second));
-                if (logScale != 0L) {
-                    double scale = Math.exp(-logScale);
-                    second *= scale;
-                    first *= scale;
-                    logScalingHolder[0] += logScale;
-                }
-            }
-            double third = (coefficient._1() / -coefficient._3()) * first
-                + (coefficient._2() / -coefficient._3()) * second;
-            first = second;
-            second = third;
+            pair = oneFOneStep(coefficient, pair, false);
         }
-        if (previousHolder != null) {
-            previousHolder[0] = first;
-        }
-        return second;
+        return pair;
     }
 
-    static double oneFOneApplyBackwardOnA(double a,
-                                          double b,
-                                          double z,
-                                          int steps,
-                                          double first,
-                                          double second,
-                                          long[] logScalingHolder,
-                                          double[] previousHolder) {
+    static Step oneFOneApplyBackwardOnA(double a, double b, double z, int steps,
+                                        double first, double second) {
+        Step pair = new Step(first, second, 0L);
         for (int k = 0; k < steps; k++) {
             Double3 coefficient = oneFOneCoefficientOnA(a, b, z, -k);
-            if ((logScalingHolder != null && second != 0.0
-                && shouldRescaleRecurrenceTerm(second, coefficient._2() / coefficient._1()))
-                || (logScalingHolder != null
-                && shouldRescaleRecurrenceTerm(first, coefficient._3() / coefficient._1()))) {
-                long logScale = (long) Math.log(Math.abs(second));
-                if (logScale != 0L) {
-                    double scale = Math.exp(-logScale);
-                    second *= scale;
-                    first *= scale;
-                    logScalingHolder[0] += logScale;
-                }
-            }
-            double next = (coefficient._2() / -coefficient._1()) * second
-                + (coefficient._3() / -coefficient._1()) * first;
-            first = second;
-            second = next;
+            pair = oneFOneStep(coefficient, pair, true);
         }
-        if (previousHolder != null) {
-            previousHolder[0] = first;
-        }
-        return second;
+        return pair;
     }
 
-    static double oneFOneApplyBackwardOnB(double a,
-                                          double b,
-                                          double z,
-                                          int steps,
-                                          double first,
-                                          double second,
-                                          long[] logScalingHolder,
-                                          double[] previousHolder) {
+    static Step oneFOneApplyBackwardOnB(double a, double b, double z, int steps,
+                                        double first, double second) {
+        Step pair = new Step(first, second, 0L);
         for (int k = 0; k < steps; k++) {
             Double3 coefficient = oneFOneCoefficientOnB(a, b, z, -k);
-            if ((logScalingHolder != null && second != 0.0
-                && shouldRescaleRecurrenceTerm(second, coefficient._2() / coefficient._1()))
-                || (logScalingHolder != null
-                && shouldRescaleRecurrenceTerm(first, coefficient._3() / coefficient._1()))) {
-                long logScale = (long) Math.log(Math.abs(second));
-                if (logScale != 0L) {
-                    double scale = Math.exp(-logScale);
-                    second *= scale;
-                    first *= scale;
-                    logScalingHolder[0] += logScale;
-                }
-            }
-            double next = (coefficient._2() / -coefficient._1()) * second
-                + (coefficient._3() / -coefficient._1()) * first;
-            first = second;
-            second = next;
+            pair = oneFOneStep(coefficient, pair, true);
         }
-        if (previousHolder != null) {
-            previousHolder[0] = first;
-        }
-        return second;
+        return pair;
     }
 
-    static double oneFOneApplyBackwardOnAAndB(double a,
-                                              double b,
-                                              double z,
-                                              int offset,
-                                              int steps,
-                                              double first,
-                                              double second,
-                                              long[] logScalingHolder,
-                                              double[] previousHolder) {
+    static Step oneFOneApplyBackwardOnAAndB(double a, double b, double z, int offset, int steps,
+                                            double first, double second) {
+        Step pair = new Step(first, second, 0L);
         for (int k = 0; k < steps; k++) {
             Double3 coefficient = oneFOneCoefficientOnAAndB(a, b, z, offset, -k);
-            if ((logScalingHolder != null && second != 0.0
-                && shouldRescaleRecurrenceTerm(second, coefficient._2() / coefficient._1()))
-                || (logScalingHolder != null
-                && shouldRescaleRecurrenceTerm(first, coefficient._3() / coefficient._1()))) {
-                long logScale = (long) Math.log(Math.abs(second));
-                if (logScale != 0L) {
-                    double scale = Math.exp(-logScale);
-                    second *= scale;
-                    first *= scale;
-                    logScalingHolder[0] += logScale;
-                }
-            }
-            double next = (coefficient._2() / -coefficient._1()) * second
-                + (coefficient._3() / -coefficient._1()) * first;
-            first = second;
-            second = next;
+            pair = oneFOneStep(coefficient, pair, true);
         }
-        if (previousHolder != null) {
-            previousHolder[0] = first;
-        }
-        return second;
+        return pair;
     }
 
-    static double oneFOneApplyBackwardOnSmallB(double a,
-                                               double b,
-                                               double z,
-                                               int steps,
-                                               double first,
-                                               double second,
-                                               long[] logScalingHolder,
-                                               double[] previousHolder) {
+    static Step oneFOneApplyBackwardOnSmallB(double a, double b, double z, int steps,
+                                             double first, double second) {
+        Step pair = new Step(first, second, 0L);
         for (int k = 0; k < steps; k++) {
             Double3 coefficient = oneFOneCoefficientOnSmallB(a, b, z, steps, -k);
-            if ((logScalingHolder != null && second != 0.0
-                && shouldRescaleRecurrenceTerm(second, coefficient._2() / coefficient._1()))
-                || (logScalingHolder != null
-                && shouldRescaleRecurrenceTerm(first, coefficient._3() / coefficient._1()))) {
-                long logScale = (long) Math.log(Math.abs(second));
-                if (logScale != 0L) {
-                    double scale = Math.exp(-logScale);
-                    second *= scale;
-                    first *= scale;
-                    logScalingHolder[0] += logScale;
-                }
-            }
-            double next = (coefficient._2() / -coefficient._1()) * second
-                + (coefficient._3() / -coefficient._1()) * first;
-            first = second;
-            second = next;
+            pair = oneFOneStep(coefficient, pair, true);
         }
-        if (previousHolder != null) {
-            previousHolder[0] = first;
-        }
-        return second;
+        return pair;
     }
 
     private static Double2 backwardRatioTerm(Double3 coefficient) {
@@ -448,8 +328,8 @@ final class Recurrences {
         return new Double3(shiftedB * (b + offset + index - 1.0), shiftedB * (z - (b + offset + index - 1.0)), -shiftedA * z);
     }
 
-    private static boolean shouldRescaleRecurrenceTerm(double value, double multiplier) {
-        double scaledMagnitude = Math.abs(value * multiplier);
+    private static boolean shouldRescaleRecurrenceTerm(double value) {
+        double scaledMagnitude = Math.abs(value);
         if (!Double.isFinite(scaledMagnitude)) {
             return true;
         }

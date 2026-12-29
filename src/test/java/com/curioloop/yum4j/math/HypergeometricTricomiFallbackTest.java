@@ -41,7 +41,7 @@ class HypergeometricTricomiFallbackTest {
 
     private static double invokePrivateTricomi(double a, double b, double z) {
         try {
-            return (double) ONE_F_ONE_TRICOMI.invoke(null, a, b, z);
+            return (double) ONE_F_ONE_TRICOMI.invoke(null, a, b, z, new Hypergeometric.Scratch());
         } catch (InvocationTargetException ex) {
             Throwable cause = ex.getCause();
             if (cause instanceof IllegalStateException illegalStateException) {
@@ -55,7 +55,8 @@ class HypergeometricTricomiFallbackTest {
 
     private static Method lookupTricomiMethod() {
         try {
-            Method method = Hypergeometric.class.getDeclaredMethod("oneFOneTricomi", double.class, double.class, double.class);
+            Method method = Hypergeometric.class.getDeclaredMethod("oneFOneTricomi",
+                double.class, double.class, double.class, Hypergeometric.Scratch.class);
             method.setAccessible(true);
             return method;
         } catch (ReflectiveOperationException ex) {

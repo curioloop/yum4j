@@ -54,27 +54,45 @@ public final class HornerPoly {
     }
 
     private static double poly4(double[] coefficients, double x) {
-        return fma(fma(fma(coefficients[3], x, coefficients[2]), x, coefficients[1]), x, coefficients[0]);
+        return poly4(x, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
+    }
+
+    // Scalar coefficients let asymptotic expansions avoid assembling temporary arrays.
+    static double poly4(double x, double c0, double c1, double c2, double c3) {
+        return fma(fma(fma(c3, x, c2), x, c1), x, c0);
     }
 
     private static double poly5(double[] coefficients, double x) {
+        return poly5(x, coefficients[0], coefficients[1], coefficients[2], coefficients[3], coefficients[4]);
+    }
+
+    static double poly5(double x, double c0, double c1, double c2, double c3, double c4) {
         double x2 = x * x;
-        double even = fma(fma(coefficients[4], x2, coefficients[2]), x2, coefficients[0]);
-        double odd = fma(coefficients[3], x2, coefficients[1]);
+        double even = fma(fma(c4, x2, c2), x2, c0);
+        double odd = fma(c3, x2, c1);
         return fma(odd, x, even);
     }
 
     private static double poly6(double[] coefficients, double x) {
+        return poly6(x, coefficients[0], coefficients[1], coefficients[2], coefficients[3], coefficients[4], coefficients[5]);
+    }
+
+    static double poly6(double x, double c0, double c1, double c2, double c3, double c4, double c5) {
         double x2 = x * x;
-        double even = fma(fma(coefficients[4], x2, coefficients[2]), x2, coefficients[0]);
-        double odd = fma(fma(coefficients[5], x2, coefficients[3]), x2, coefficients[1]);
+        double even = fma(fma(c4, x2, c2), x2, c0);
+        double odd = fma(fma(c5, x2, c3), x2, c1);
         return fma(odd, x, even);
     }
 
     private static double poly7(double[] coefficients, double x) {
+        return poly7(x, coefficients[0], coefficients[1], coefficients[2], coefficients[3],
+                coefficients[4], coefficients[5], coefficients[6]);
+    }
+
+    static double poly7(double x, double c0, double c1, double c2, double c3, double c4, double c5, double c6) {
         double x2 = x * x;
-        double even = fma(fma(fma(coefficients[6], x2, coefficients[4]), x2, coefficients[2]), x2, coefficients[0]);
-        double odd = fma(fma(coefficients[5], x2, coefficients[3]), x2, coefficients[1]);
+        double even = poly4(x2, c0, c2, c4, c6);
+        double odd = fma(fma(c5, x2, c3), x2, c1);
         return fma(odd, x, even);
     }
 
