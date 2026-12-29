@@ -63,6 +63,7 @@ public final class SubplexProblem
         ws.ensure(dimension);
 
         double[] x = initialPoint.clone();
+        if (bounds != null) NelderMead.clip(x, bounds, dimension);
         int maxEval = (maxEvaluations > 0) ? maxEvaluations : dimension * 200;
 
         // Build xstep: user-supplied or default (NLopt-style heuristic)

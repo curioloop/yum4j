@@ -22,7 +22,7 @@ import com.curioloop.yum4j.optim.RootFinder;
 public final class HYBRProblem extends RootFinder<Multivariate.Objective, HYBRWorkspace, HYBRProblem> {
 
     private NumericalJacobian jacobian = NumericalJacobian.FORWARD;
-    private double ftol = HYBRSolver.DEFAULT_FTOL;
+    private double ftol;
     private int maxEvaluations = 0;
 
     public HYBRProblem() {}
@@ -47,12 +47,12 @@ public final class HYBRProblem extends RootFinder<Multivariate.Objective, HYBRWo
 
     /** Sets the function-value tolerance. Convergence when {@code ||F(x)||₂ <= ftol}. */
     public HYBRProblem functionTolerance(double ftol) {
-        if (ftol <= 0) throw new IllegalArgumentException("ftol must be > 0");
+        if (!Double.isFinite(ftol) || ftol <= 0) throw new IllegalArgumentException("ftol must be finite and > 0");
         this.ftol = ftol;
         return this;
     }
 
-    public double functionTolerance() { return ftol; }
+    public double functionTolerance() { return ftol > 0 ? ftol : HYBRSolver.DEFAULT_FTOL; }
 
     /** Sets the maximum number of function evaluations. */
     public HYBRProblem maxEvaluations(int k) {
@@ -82,6 +82,7 @@ public final class HYBRProblem extends RootFinder<Multivariate.Objective, HYBRWo
         HYBRWorkspace ws0 = resolveWorkspace(ws, HYBRWorkspace::new);
         ws0.ensure(dimension);
         int maxfev = maxEvaluations > 0 ? maxEvaluations : HYBRSolver.DEFAULT_MAXFEV_FACTOR * (dimension + 1);
-        return HYBRSolver.solve(jacobian.wrap(function, dimension, dimension, true), initialPoint, ftol, maxfev, ws0);
+        return HYBRSolver.solve(jacobian.wrap(function, dimension, dimension, true), initialPoint,
+                HYBRSolver.DEFAULT_FTOL, ftol, maxfev, ws0);
     }
 }

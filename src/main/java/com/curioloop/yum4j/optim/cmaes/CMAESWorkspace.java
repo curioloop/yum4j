@@ -250,14 +250,9 @@ public final class CMAESWorkspace {
     public int[] arindex;
 
     /**
-     * Dual-purpose scratch buffer of length n.
-     * <ol>
-     *   <li>During {@code evaluateFitness}: holds a copy of candidate x_k passed to the
-     *       objective function (avoids exposing the internal arx layout to callers).</li>
-     *   <li>Between {@code evaluateFitness} and the best-solution update: stores the
-     *       current best-known solution x* (replaces a separate bestX allocation).
-     *       The two uses are non-overlapping within a single iteration.</li>
-     * </ol>
+     * Scratch buffer of length n.
+     * During {@code evaluateFitness}: holds a copy of candidate x_k passed to the
+     * objective function (avoids exposing the internal arx layout to callers).
      */
     public double[] xbuf;
 
@@ -297,7 +292,7 @@ public final class CMAESWorkspace {
     /** Current generation index (1-based, incremented at the start of each iteration). */
     public int iterations;
 
-    /** Cumulative number of objective-function evaluations (incremented by λ each generation). */
+    /** Cumulative number of objective-function evaluations (including any partial final generation). */
     public int evaluations;
 
     /** Initial step size σ₀, stored for the TolUpSigma divergence check. */

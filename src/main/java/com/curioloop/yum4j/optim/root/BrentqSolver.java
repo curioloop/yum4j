@@ -8,7 +8,7 @@ import java.util.function.DoubleUnaryOperator;
 /**
  * One-dimensional root finder using Brent's method.
  *
- * <p>Strictly mirrors the loop logic of {@code scipy/optimize/Zeros/brentq.c}.
+ * <p>Based on {@code scipy/optimize/Zeros/brentq.c}.
  * The algorithm combines bisection, secant, and inverse quadratic interpolation
  * to achieve superlinear convergence while guaranteeing the bracket is maintained.</p>
  *
@@ -31,10 +31,10 @@ public final class BrentqSolver {
     /**
      * Finds a root of {@code f} in the bracket {@code [xa, xb]}.
      *
-     * <p>The algorithm is a strict port of {@code brentq.c} from SciPy:</p>
+     * <p>The algorithm follows {@code brentq.c} from SciPy:</p>
      * <ol>
      *   <li>If {@code f(xa) == 0} or {@code f(xb) == 0}, the endpoint is returned immediately.</li>
-     *   <li>If {@code f(xa) * f(xb) > 0}, an {@link IllegalArgumentException} is thrown.</li>
+     *   <li>Nonzero endpoint values must have opposite signs.</li>
      *   <li>Each iteration chooses between inverse quadratic interpolation, secant step,
      *       or bisection, accepting the interpolation only when it is safe.</li>
      *   <li>If {@code f(x)} returns {@code NaN} or {@code Infinity} at any point,
@@ -48,35 +48,39 @@ public final class BrentqSolver {
      * @param rtol    relative tolerance (must be &gt;= 0)
      * @param maxiter maximum number of iterations
      * @return an {@link Optimization} describing the outcome
-     * @throws IllegalArgumentException if {@code f(xa) * f(xb) > 0}
+     * @throws IllegalArgumentException for invalid limits, tolerances or same-sign endpoint values
      */
     public static Optimization solve(
             DoubleUnaryOperator f, double xa, double xb, double xtol, double rtol, int maxiter) {
 
+        if (!Double.isFinite(xa) || !Double.isFinite(xb) || maxiter <= 0)
+            throw new IllegalArgumentException("Expected finite bracket endpoints and positive maxiter");
+        if (!Double.isFinite(xtol) || !Double.isFinite(rtol) || xtol < 0 || rtol < 0)
+            throw new IllegalArgumentException("Tolerances must be finite and nonnegative");
         double xpre = xa, xcur = xb;
         double xblk = 0, fblk = 0, spre = 0, scur = 0;
 
         double fpre = f.applyAsDouble(xpre);
-        double fcur = f.applyAsDouble(xcur);
+        // Check for NaN/Inf in initial evaluations
+        if (!Double.isFinite(fpre))
+            return new Optimization(xpre, null, Math.abs(fpre), Optimization.Status.ABNORMAL_TERMINATION, 0, 1);
 
         // Handle endpoints that are already roots
         if (fpre == 0) {
-            return new Optimization(xpre, null, 0, Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, 0, 0);
+            return new Optimization(xpre, null, 0, Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, 0, 1);
         }
+        double fcur = f.applyAsDouble(xcur);
+        if (!Double.isFinite(fcur))
+            return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.ABNORMAL_TERMINATION, 0, 2);
         if (fcur == 0) {
-            return new Optimization(xcur, null, 0, Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, 0, 0);
+            return new Optimization(xcur, null, 0, Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, 0, 2);
         }
 
         // Bracket condition check
-        if (fpre * fcur > 0) {
+        if ((fpre < 0) == (fcur < 0)) {
             throw new IllegalArgumentException(
                     "f(a) and f(b) must have opposite signs: f(" + xa + ")=" + fpre +
                     ", f(" + xb + ")=" + fcur);
-        }
-
-        // Check for NaN/Inf in initial evaluations
-        if (!Double.isFinite(fpre) || !Double.isFinite(fcur)) {
-            return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.ABNORMAL_TERMINATION, 0, 0);
         }
 
         for (int i = 1; i <= maxiter; i++) {
@@ -94,12 +98,19 @@ public final class BrentqSolver {
                 fpre = fcur;  fcur = fblk;  fblk = fpre;
             }
 
-            double delta = (xtol + rtol * Math.abs(xcur)) / 2.0;
-            double sbis  = (xblk - xcur) / 2.0;
+            double delta = xtol * 0.5 + rtol * (Math.abs(xcur) * 0.5);
+            double width = xblk - xcur;
+            double sbis = Double.isFinite(width) ? width * 0.5 : xblk * 0.5 - xcur * 0.5;
 
             // Convergence check
-            if (fcur == 0 || Math.abs(sbis) < delta) {
-                return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, i, i);
+            boolean withinTolerance = Double.isFinite(width)
+                    ? Math.abs(width) <= xtol + rtol * Math.abs(xcur)
+                    : Math.abs(sbis) <= delta;
+            if (withinTolerance) {
+                return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, i - 1, i + 1);
+            }
+            if (Math.nextAfter(xcur, xblk) == xblk) {
+                return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.ABNORMAL_TERMINATION, i - 1, i + 1);
             }
 
             // Step selection
@@ -129,16 +140,19 @@ public final class BrentqSolver {
 
             xpre = xcur;
             fpre = fcur;
-            xcur += (Math.abs(scur) > delta) ? scur : (sbis > 0 ? delta : -delta);
+            xcur += (Math.abs(scur) > delta) ? scur : Math.copySign(delta, sbis);
+            if (xcur == xpre) xcur = Math.nextAfter(xpre, xblk);
 
             fcur = f.applyAsDouble(xcur);
 
             // Check for NaN/Inf after function evaluation
             if (!Double.isFinite(fcur)) {
-                return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.ABNORMAL_TERMINATION, i, i);
+                return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.ABNORMAL_TERMINATION, i, i + 2);
             }
+            if (fcur == 0)
+                return new Optimization(xcur, null, 0, Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, i, i + 2);
         }
 
-        return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.MAX_ITERATIONS_REACHED, maxiter, maxiter);
+        return new Optimization(xcur, null, Math.abs(fcur), Optimization.Status.MAX_ITERATIONS_REACHED, maxiter, maxiter + 2);
     }
 }

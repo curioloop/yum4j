@@ -68,16 +68,17 @@ public final class HYBRSolver {
      * <h4>Convergence criteria</h4>
      * <p>The solver terminates with the following {@code info} codes:</p>
      * <ol>
-     *   <li>{@code info=1} — step tolerance satisfied: ‖D·p‖₂ &le; xtol·‖D·xₖ‖₂
-     *       (or ‖F(xₖ)‖₂ = 0); maps to {@code COEFFICIENT_TOLERANCE_REACHED}.</li>
+     *   <li>{@code info=1} — trust radius Δ &le; xtol·‖D·xₖ‖₂
+     *       ({@code COEFFICIENT_TOLERANCE_REACHED}) or an exact root
+     *       ({@code FUNCTION_TOLERANCE_REACHED}).</li>
      *   <li>{@code info=2} — function evaluation budget exhausted ({@code nfev &ge; maxfev});
-     *       maps to {@code MAX_ITERATIONS_REACHED}.</li>
+     *       maps to {@code MAX_EVALUATIONS_REACHED}.</li>
      *   <li>{@code info=3} — step too small relative to machine precision:
-     *       0.1·max(0.1·Δ, ‖p‖₂) &le; ε·‖D·xₖ‖₂; maps to {@code MAX_ITERATIONS_REACHED}.</li>
+     *       0.1·max(0.1·Δ, ‖p‖₂) &le; ε·‖D·xₖ‖₂; maps to {@code ABNORMAL_TERMINATION}.</li>
      *   <li>{@code info=4} — slow progress: 5 consecutive outer iterations with
-     *       actual reduction &lt; 10 %; maps to {@code MAX_ITERATIONS_REACHED}.</li>
+     *       actual reduction &lt; 10 %; maps to {@code ABNORMAL_TERMINATION}.</li>
      *   <li>{@code info=5} — very slow progress: 10 consecutive inner iterations with
-     *       actual reduction &lt; 0.1 %; maps to {@code MAX_ITERATIONS_REACHED}.</li>
+     *       actual reduction &lt; 0.1 %; maps to {@code ABNORMAL_TERMINATION}.</li>
      *   <li>{@code info=-1} — NaN/Infinity detected in F(x) or J(x);
      *       maps to {@code ABNORMAL_TERMINATION}.</li>
      * </ol>
@@ -102,6 +103,14 @@ public final class HYBRSolver {
     public static Optimization solve(
             Multivariate eval,
             double[] x0, double xtol, int maxfev, HYBRWorkspace ws) {
+        if (!Double.isFinite(xtol) || xtol < 0)
+            throw new IllegalArgumentException("xtol must be finite and >= 0");
+        return solve(eval, x0, xtol, 0, maxfev, ws);
+    }
+
+    // A positive residual tolerance requires residual convergence, not merely a small trust region.
+    static Optimization solve(Multivariate eval, double[] x0, double xtol, double ftol,
+                              int maxfev, HYBRWorkspace ws) {
 
         final int n = x0.length;
         for (double v : x0) {
@@ -138,8 +147,8 @@ public final class HYBRSolver {
         }
 
         double fnorm = Minpack.enorm(n, fvec);
-        if (fnorm == 0.0)
-            return new Optimization(Double.NaN, x.clone(), fnorm, Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, nfev, nfev);
+        if (fnorm <= ftol)
+            return new Optimization(Double.NaN, x.clone(), fnorm, Optimization.Status.FUNCTION_TOLERANCE_REACHED, 0, nfev);
 
         int    iter   = 1;
         double delta  = 0.0;
@@ -168,9 +177,8 @@ public final class HYBRSolver {
             if (iter == 1) {
                 for (int j = 0; j < n; j++)
                     work[diagOff + j] = (work[acnormOff + j] != 0.0) ? work[acnormOff + j] : 1.0;
-                double s = 0.0;
-                for (int j = 0; j < n; j++) { double v = work[diagOff + j] * x[j]; s += v * v; }
-                xnorm = Math.sqrt(s);
+                for (int j = 0; j < n; j++) wa2[j] = work[diagOff + j] * x[j];
+                xnorm = Minpack.enorm(n, wa2);
                 delta = DEFAULT_FACTOR * xnorm;
                 if (delta == 0.0) delta = DEFAULT_FACTOR;
             }
@@ -219,14 +227,14 @@ public final class HYBRSolver {
                                wa2);           // internal work → standalone wa2
 
                 // wa1 holds the step; negate and form trial point in wa2
-                double pnorm = 0.0;
                 for (int j = 0; j < n; j++) {
                     work[wa1Off + j] = -work[wa1Off + j];
                     wa2[j] = x[j] + work[wa1Off + j];
                     work[wa3Off + j] = work[diagOff + j] * work[wa1Off + j];
-                    pnorm += work[wa3Off + j] * work[wa3Off + j];
                 }
-                pnorm = Math.sqrt(pnorm);
+                double pnorm = Minpack.enorm(n, work, wa3Off);
+                if (!Double.isFinite(pnorm)) { info = -1; break outer; }
+                if (pnorm == 0) { info = 3; break outer; }
                 if (iter == 1) delta = Math.min(delta, pnorm);
 
                 eval.evaluate(wa2, n, wa4, n, null);
@@ -277,7 +285,8 @@ public final class HYBRSolver {
                 if (jeval) nslow2++;
                 if (actred >= 0.1)   nslow2 = 0;
 
-                if (delta <= xtol * xnorm || fnorm == 0.0) { info = 1; break outer; }
+                if (fnorm <= ftol) { info = 1; break outer; }
+                if (ftol == 0 && xtol > 0 && delta <= xtol * xnorm) { info = 1; break outer; }
                 if (nfev >= maxfev)                         { info = 2; break outer; }
                 if (0.1 * Math.max(0.1 * delta, pnorm) <= epsmch * xnorm) { info = 3; break outer; }
                 if (nslow2 == 5)                            { info = 4; break outer; }
@@ -308,10 +317,10 @@ public final class HYBRSolver {
         }
 
         Optimization.Status status;
-        if      (info == 1)  status = Optimization.Status.COEFFICIENT_TOLERANCE_REACHED;
-        else if (info == -1) status = Optimization.Status.ABNORMAL_TERMINATION;
-        else                 status = Optimization.Status.MAX_ITERATIONS_REACHED;
-
-        return new Optimization(Double.NaN, x.clone(), fnorm, status, nfev, nfev);
+        if (info == 1) status = fnorm <= ftol ? Optimization.Status.FUNCTION_TOLERANCE_REACHED
+                                              : Optimization.Status.COEFFICIENT_TOLERANCE_REACHED;
+        else if (info == 2) status = Optimization.Status.MAX_EVALUATIONS_REACHED;
+        else status = Optimization.Status.ABNORMAL_TERMINATION;
+        return new Optimization(Double.NaN, x.clone(), fnorm, status, iter - 1, nfev);
     }
 }

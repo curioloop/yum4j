@@ -33,6 +33,71 @@ import static org.assertj.core.api.Assertions.within;
  */
 class TRFExtremeConvergenceTest {
 
+    @ParameterizedTest
+    @EnumSource(value = RobustLoss.class, names = {"LINEAR", "SOFT_L1"})
+    void underflowedCostDoesNotHideNonzeroResidual(RobustLoss loss) {
+        Optimization result = scaledLinearFit(loss, 1e-170);
+        assertThat(result.status().converged()).isTrue();
+        assertThat(result.solution()[0]).isCloseTo(1.0, within(1e-14));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = RobustLoss.class, names = {"LINEAR", "SOFT_L1"})
+    void extremeScaleCannotReportSpuriousConvergence(RobustLoss loss) {
+        Optimization result = scaledLinearFit(loss, 1e155);
+        if (loss == RobustLoss.LINEAR || result.status().converged()) {
+            assertThat(result.status().converged()).isTrue();
+            assertThat(result.solution()[0]).isCloseTo(1.0, within(1e-14));
+            assertThat(result.cost()).isFinite();
+        } else {
+            assertThat(result.status()).isEqualTo(Optimization.Status.ABNORMAL_TERMINATION);
+        }
+    }
+
+    private static Optimization scaledLinearFit(RobustLoss loss, double scale) {
+        return new TRFProblem()
+            .residuals((x, n, f, m) -> f[0] = scale * (x[0] - 1.0), 1)
+            .objective((x, n, f, m, jac) -> {
+                f[0] = scale * (x[0] - 1.0);
+                if (jac != null) jac[0] = scale;
+            })
+            .initialPoint(0.0).loss(loss).lossScale(1.0).solve();
+    }
+
+    @Test
+    void stationaryPointWithOverflowedRssIsNotSuccess() {
+        Optimization result = new TRFProblem()
+            .residuals((x, n, f, m) -> f[0] = 1e155, 1)
+            .initialPoint(0.0).solve();
+        assertThat(result.status().converged()).isFalse();
+    }
+
+    @Test
+    void softL1LargeScaleDoesNotMistakeSmallRelativeResidualForZero() {
+        Optimization result = new TRFProblem()
+            .residuals((x, n, f, m) -> f[0] = x[0] - 1.0, 1)
+            .initialPoint(0.0).loss(RobustLoss.SOFT_L1).lossScale(1e9).solve();
+
+        assertThat(result.status().converged()).isTrue();
+        assertThat(result.solution()[0]).isCloseTo(1.0, within(1e-12));
+        assertThat(result.cost()).isLessThan(1e-24);
+    }
+
+    @Test
+    void tinyAnalyticJacobianRetainsNonzeroColumnNorm() {
+        Optimization result = new TRFProblem()
+            .residuals((x, n, f, m) -> f[0] = 1e-170 * x[0] - 1.0, 1)
+            .objective((x, n, f, m, jac) -> {
+                f[0] = 1e-170 * x[0] - 1.0;
+                if (jac != null) jac[0] = 1e-170;
+            })
+            .initialPoint(0.0).gradientTolerance(1e-200).solve();
+
+        assertThat(result.status().converged()).isTrue();
+        assertThat(result.solution()[0] * 1e-170).isCloseTo(1.0, within(1e-14));
+        assertThat(result.cost()).isLessThan(1e-28);
+    }
+
     /** Builds a standard TRF problem with tight tolerances. */
     private static TRFProblem trf(int m, Multivariate.Objective fn, Bound[] bounds) {
         TRFProblem p = new TRFProblem()

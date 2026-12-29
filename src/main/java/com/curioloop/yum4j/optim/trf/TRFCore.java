@@ -324,7 +324,6 @@ final class TRFCore {
         // (dLo < threshold), set ag[i] = 0.  This mirrors scipy's hat-space projection
         // (d_h[i] = 0 when v[i] ≈ 0) and prevents the Cauchy step from being collapsed
         // to near-zero by a single variable that is already at a bound.
-        double agNorm = 0.0;
         for (int i = 0; i < n; i++) ag[agOff+i] = 0.0;
         for (int j = 0; j < n; j++) {
             int l = ipvt[j];
@@ -347,9 +346,8 @@ final class TRFCore {
                 }
             }
             ag[agOff+i] = ai;
-            agNorm += ai * ai;
         }
-        agNorm = Math.sqrt(agNorm);
+        double agNorm = LMCore.enorm(n, ag, agOff);
         // Clip Cauchy direction to trust-region ball radius (Δ) and bounds.
         // scipy uses to_tr = Delta / norm(ag_h), NOT pNorm / agNorm.
         // Using pNorm would collapse the Cauchy step to zero when tHit≈0 (x at bound),
@@ -564,14 +562,14 @@ final class TRFCore {
 
         fcn.evaluate(x, n, fvec, m, null);
         int nfev = 1;
-        double fnorm = LMCore.enorm(m, fvec, 0);
+        double fnorm;
 
         double par  = 0.0;
         int    iter = 1;
         Optimization.Status status = null;
 
         // Tracks cost at current x; updated at outer loop top and on each accepted step.
-        // For LINEAR: cost = 0.5*‖f‖²; for robust: cost = 0.5*C²*Σρ(f²/C²).
+        // For LINEAR keep ‖f‖ unsquared; for robust: cost = 0.5*C²*Σρ(f²/C²).
         double cost = 0.0;
 
         outer:
@@ -582,7 +580,21 @@ final class TRFCore {
             // ── Compute robust cost and apply loss scaling BEFORE QR factorization ──
             // scipy applies scale_for_robust_loss_function before QR, so all
             // subsequent steps (qrfac, lmpar, gradient) operate on the scaled system.
-            cost = loss.costAndScaleJF(fvec, fjac, m, n, lossScale);
+            if (loss != RobustLoss.LINEAR) {
+                cost = loss.costAndScaleJF(fvec, fjac, m, n, lossScale);
+            }
+            // For robust loss, use cost-based effective norm so that actred and prered
+            // are computed on the same scale: fnorm² ≈ 2*cost, fnorm = sqrt(2*cost).
+            // In the quadratic regime the residual norm survives underflow of the cost.
+            double modelNorm = LMCore.enorm(m, fvec, 0);
+            fnorm = loss == RobustLoss.LINEAR || cost < Double.MIN_NORMAL ? modelNorm : effectiveNorm(cost);
+            if (!Double.isFinite(fnorm) || !Double.isFinite(modelNorm)
+                    || (fnorm > 0 && modelNorm <= Math.sqrt(EPSMCH) * fnorm)) {
+                // Even eliminating the entire model residual cannot produce a
+                // resolvable relative reduction. This is not stationarity.
+                status = Optimization.Status.ABNORMAL_TERMINATION;
+                break;
+            }
 
             // ── Factor J·P = Q·R (on the loss-scaled Jacobian) ───────────────
             // wa1 → rdiag, wa2 → acnorm (offset 0, standalone), wa3 → wa scratch, qtf → tmp scratch
@@ -592,11 +604,6 @@ final class TRFCore {
                   wa2,  0,        // acnorm — wa2 is standalone, offset 0
                   work, wa3Off,   // wa scratch
                   work, qtfOff);  // dot scratch
-
-            // For robust loss, use cost-based effective norm so that actred and prered
-            // are computed on the same scale: fnorm² ≈ 2*cost, fnorm = sqrt(2*cost).
-            // For LINEAR, cost = 0.5*‖f‖², so sqrt(2*cost) = ‖f‖ — identical.
-            fnorm = Math.sqrt(2.0 * cost);
 
             // ── Coleman-Li scaling from current x ────────────────────────────
             // qtf not yet computed on first call; pass null to fall back to geometric distance
@@ -614,6 +621,9 @@ final class TRFCore {
                     work[wa3Off+j] = work[diagOff+j] * work[clScaleOff+j] * x[j];
                 double xnorm = LMCore.enorm(n, work, wa3Off);
                 double delta = (xnorm != 0.0) ? factor * xnorm : factor;
+                // At the origin an absolute radius can be invisible on the RSS scale.
+                if (xnorm == 0 && userDiag == null && fnorm > Math.sqrt(Double.MAX_VALUE))
+                    delta = Math.max(delta, fnorm);
                 ws.delta = delta;
                 ws.xnorm = xnorm;
             }
@@ -624,19 +634,26 @@ final class TRFCore {
             System.arraycopy(wa4, 0, work, qtfOff, n);
 
             // ── Gradient norm (Coleman-Li scaled) ─────────────────────────────
-            // Also compute the true gradient g = Jᵀf = P·Rᵀ·(Qᵀf) = P·Rᵀ·qtf,
-            // stored in work[wa3Off+ipvt[j]] = Σᵢ fjac[i*n+j] * qtf[i].
+            // Also compute the gradient g = Jᵀf = P·Rᵀ·(Qᵀf) = P·Rᵀ·qtf,
+            // stored in work[wa3Off+ipvt[j]] after normalizing both factors.
             // This is needed for clScaling (which requires the true gradient direction,
             // not qtf = Qᵀf whose sign may differ from g due to Q's sign convention).
+            // The curvature floor can amplify Huber outliers in Qᵀf. Do not
+            // let that amplification relax the objective's gradient tolerance.
+            double gradientScale = Math.min(fnorm, modelNorm);
             double gnorm = 0.0;
-            if (fnorm != 0.0) {
+            if (gradientScale != 0.0) {
                 for (int j = 0; j < n; j++) {
                     int l = ipvt[j];
+                    if (wa2[l] == 0.0) {
+                        work[wa3Off+l] = 0.0;
+                        continue;
+                    }
                     double sum = 0.0;
-                    for (int i = 0; i <= j; i++) sum += fjac[i * n + j] * work[qtfOff+i];
-                    work[wa3Off+l] = sum; // true gradient g[l] = (Rᵀ·qtf)[j] mapped back via P
-                    if (wa2[l] == 0.0) continue;  // wa2 = acnorm here
-                    gnorm = Math.max(gnorm, Math.abs((sum / fnorm) * work[clScaleOff+l] / wa2[l]));
+                    for (int i = 0; i <= j; i++)
+                        sum += (fjac[i * n + j] / wa2[l]) * (work[qtfOff+i] / gradientScale);
+                    work[wa3Off+l] = sum;
+                    gnorm = Math.max(gnorm, Math.abs(sum * work[clScaleOff+l]));
                 }
             }
 
@@ -669,7 +686,7 @@ final class TRFCore {
             // lmpar gives p = −(JᵀJ + λDᵀD)⁻¹·Jᵀf ≈ −H⁻¹·g:
             //   g[j] < 0 → p[j] > 0 (wants to increase x[j]) → blocked if dHi ≈ 0
             //   g[j] > 0 → p[j] < 0 (wants to decrease x[j]) → blocked if dLo ≈ 0
-            // Use true gradient g = Jᵀf (stored in work[wa3Off] from gnorm computation),
+            // Use the normalized gradient (stored in work[wa3Off] from gnorm computation),
             // NOT qtf = Qᵀf (whose sign may differ from g due to Q's sign convention).
             if (bounds != null) {
                 for (int j = 0; j < n; j++) {
@@ -677,7 +694,7 @@ final class TRFCore {
                     if (b == null || b.isUnbounded()) continue;
                     double dLo = b.hasLower() ? (x[j] - b.lower()) : Double.MAX_VALUE;
                     double dHi = b.hasUpper() ? (b.upper() - x[j]) : Double.MAX_VALUE;
-                    double gj  = work[wa3Off+j]; // true gradient g[j] = (Jᵀf)[j]
+                    double gj  = work[wa3Off+j];
                     if ((gj < 0 && dHi < 1e-8) || (gj > 0 && dLo < 1e-8)) {
                         work[effDiagOff+j] = work[diagOff+j] * 1e10; // inflate to freeze
                     }
@@ -732,10 +749,11 @@ final class TRFCore {
                 makeStrictlyFeasible(wa2, bounds, n);
                 fcn.evaluate(wa2, n, wa4, m, null);
                 nfev++;
-                // For LINEAR: cost1 = 0.5*‖f_new‖², fnorm1 = ‖f_new‖ (same as enorm).
+                // For LINEAR: fnorm1 = ‖f_new‖ (computed directly by enorm).
                 // For robust: cost1 = 0.5*C²*Σρ(f²/C²), fnorm1 = sqrt(2*cost1).
-                double cost1  = loss.cost(wa4, m, lossScale);
-                double fnorm1 = Math.sqrt(2.0 * cost1);
+                double cost1 = loss == RobustLoss.LINEAR ? 0.0 : loss.cost(wa4, m, lossScale);
+                double fnorm1 = loss == RobustLoss.LINEAR || cost1 < Double.MIN_NORMAL
+                        ? LMCore.enorm(m, wa4, 0) : effectiveNorm(cost1);
 
                 double actred = -1.0;
                 if (P1 * fnorm1 < fnorm) {
@@ -807,6 +825,12 @@ final class TRFCore {
         // For LINEAR: return ‖f‖² (RSS), consistent with original behavior.
         // For robust: return scipy cost = 0.5*C²*Σρ(f²/C²).
         double finalCost = (loss == RobustLoss.LINEAR) ? fnorm * fnorm : cost;
+        if (!Double.isFinite(finalCost) && status.converged())
+            status = Optimization.Status.ABNORMAL_TERMINATION;
         return new Optimization(Double.NaN, null, finalCost, status, iter - 1, nfev);
+    }
+
+    private static double effectiveNorm(double cost) {
+        return cost > Double.MAX_VALUE / 2 ? Math.sqrt(cost) * Math.sqrt(2.0) : Math.sqrt(2.0 * cost);
     }
 }

@@ -61,9 +61,6 @@
  *   (2) Relative function value reduction:
  *         (fₖ - fₖ₊₁) / max(|fₖ|, |fₖ₊₁|, 1) ≤ factr × εₘₐ꜀ₕ
  *
- *   (3) Gradient descent threshold (step too small):
- *         ‖dₖ‖₂ ≤ pgtol × (1 + |fₖ|)
- *
  * ════════════════════════════════════════════════════════════════════════════
  * Error Recovery
  * ════════════════════════════════════════════════════════════════════════════
@@ -478,9 +475,6 @@ final class LBFGSBCore implements LBFGSBConstants {
      *   <li>Relative function value reduction:
      *     <pre>(fₖ - fₖ₊₁) / max(|fₖ|, |fₖ₊₁|, 1) ≤ factr × εₘₐ꜀ₕ</pre>
      *   </li>
-     *   <li>Gradient descent threshold (step too small):
-     *     <pre>‖dₖ‖₂ ≤ pgtol × (1 + |fₖ|)</pre>
-     *   </li>
      * </ol>
      *
      * <h3>Error Recovery:</h3>
@@ -776,25 +770,6 @@ final class LBFGSBCore implements LBFGSBConstants {
                 if (elapsedNs >= maxTime * 1000) {  // Convert microseconds to nanoseconds
                     return result(f, ws.getIter(), ws.getTotalEval(), OVER_TIME_LIMIT);
                 }
-            }
-
-            // Compute d_norm for gradient descent threshold check
-            ws.setDNorm(dnrm2(n, buffer, dOffset, 1));
-
-            // Check gradient descent threshold
-            if (ws.getDNorm() <= pgtol * (1.0 + Math.abs(f))) {
-                // If the step length is extremely small
-                // we may be close to optimality — prefer reporting projected
-                // gradient convergence when that is the case. This avoids spuriously
-                // classifying tiny-step situations as OVER_GRAD_THRESH when the
-                // projected gradient is already below pgtol (which the property
-                // tests expect for simple quadratics).
-                double sbg = projGradNorm(n, x, g, bounds);
-                ws.setSbgNorm(sbg);
-                if (sbg <= pgtol) {
-                    return result(f, ws.getIter(), ws.getTotalEval(), CONV_GRAD_PROG_NORM);
-                }
-                return result(f, ws.getIter(), ws.getTotalEval(), OVER_GRAD_THRESH);
             }
 
             // ================================================================

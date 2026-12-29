@@ -37,10 +37,10 @@ public final class BrentqProblem extends RootFinder<DoubleUnaryOperator, Void, B
 
     /**
      * Sets the search bracket via a {@link Bound} object.
-     * Requires {@code bound.hasBoth()} and {@code f(lower) * f(upper) <= 0}.
+     * Requires finite endpoints with opposite function signs or an endpoint root.
      */
     public BrentqProblem bracket(Bound bound) {
-        if (bound == null || !bound.hasBoth())
+        if (bound == null || !bound.hasBoth() || !Double.isFinite(bound.lower()) || !Double.isFinite(bound.upper()))
             throw new IllegalArgumentException("bracket must be a bounded interval with both lower and upper limits");
         this.bracket = bound;
         return this;
@@ -51,14 +51,14 @@ public final class BrentqProblem extends RootFinder<DoubleUnaryOperator, Void, B
 
     /** Sets absolute tolerance. */
     public BrentqProblem absoluteTolerance(double xtol) {
-        if (xtol < 0) throw new IllegalArgumentException("xtol must be >= 0");
+        if (!Double.isFinite(xtol) || xtol < 0) throw new IllegalArgumentException("xtol must be finite and >= 0");
         this.xtol = xtol;
         return this;
     }
 
     /** Sets relative tolerance. */
     public BrentqProblem relativeTolerance(double rtol) {
-        if (rtol < 0) throw new IllegalArgumentException("rtol must be >= 0");
+        if (!Double.isFinite(rtol) || rtol < 0) throw new IllegalArgumentException("rtol must be finite and >= 0");
         this.rtol = rtol;
         return this;
     }

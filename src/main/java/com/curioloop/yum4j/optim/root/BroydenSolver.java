@@ -43,6 +43,8 @@ public final class BroydenSolver {
             int maxiter,
             BroydenWorkspace ws) {
 
+        if (!Double.isFinite(ftol) || ftol < 0)
+            throw new IllegalArgumentException("ftol must be finite and >= 0");
         final int n = x0.length;
 
         for (double v : x0) {
@@ -69,14 +71,14 @@ public final class BroydenSolver {
         for (double v : fx) {
             if (Double.isNaN(v) || Double.isInfinite(v))
                 return new Optimization(Double.NaN, x.clone(), Double.NaN,
-                        Optimization.Status.ABNORMAL_TERMINATION, nfev, nfev);
+                        Optimization.Status.ABNORMAL_TERMINATION, 0, nfev);
         }
 
         // ── initial convergence check ────────────────────────────────────────
         double fnorm = maxnorm(fx, n);
         if (fnorm <= ftol)
             return new Optimization(Double.NaN, x.clone(), fnorm,
-                    Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, 0, 0);
+                    Optimization.Status.FUNCTION_TOLERANCE_REACHED, 0, nfev);
 
         // ── H₀ = -alpha·I  (scipy GenericBroyden.setup) ─────────────────────
         // alpha = 0.5 * max(‖x₀‖₂, 1) / ‖F₀‖₂
@@ -170,14 +172,14 @@ public final class BroydenSolver {
             for (double v : fNew) {
                 if (Double.isNaN(v) || Double.isInfinite(v))
                     return new Optimization(Double.NaN, x.clone(), fnorm,
-                            Optimization.Status.ABNORMAL_TERMINATION, nfev, nfev);
+                            Optimization.Status.ABNORMAL_TERMINATION, iter, nfev);
             }
 
             // ── convergence check ────────────────────────────────────────────
             if (fnormNew <= ftol) {
                 BLAS.dcopy(n, xNew, 0, 1, x, 0, 1);
                 return new Optimization(Double.NaN, x.clone(), fnormNew,
-                        Optimization.Status.COEFFICIENT_TOLERANCE_REACHED, iter, iter);
+                        Optimization.Status.FUNCTION_TOLERANCE_REACHED, iter, nfev);
             }
 
             // ── actual dx = s·dx, dF = F_new - F ────────────────────────────
@@ -215,7 +217,7 @@ public final class BroydenSolver {
         }
 
         return new Optimization(Double.NaN, x.clone(), fnorm,
-                Optimization.Status.MAX_ITERATIONS_REACHED, maxiter, maxiter);
+                Optimization.Status.MAX_ITERATIONS_REACHED, maxiter, nfev);
     }
 
     // ── Armijo cubic interpolation loop ──────────────────────────────────────

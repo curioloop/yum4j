@@ -142,9 +142,13 @@ final class NelderMead {
             nfev++;
         }
         for (int k = 1; k <= n; k++) {
+            if (nfev >= maxEval) {
+                // Unevaluated vertices must never outrank an evaluated point on workspace reuse.
+                java.util.Arrays.fill(fsim, k, n + 1, Double.POSITIVE_INFINITY);
+                break;
+            }
             fsim[k] = safeEval(func, sim, k * n, n, xr);
             nfev++;
-            if (nfev >= maxEval) break;
         }
         sortSimplex(sim, fsim, n, ws.xc);
 
@@ -191,7 +195,14 @@ final class NelderMead {
 
             boolean doshrink = false;
 
-            if (fxr < fsim[0]) {
+            if (nfev >= maxEval) {
+                // Keep an improving reflection even when expansion is out of budget.
+                if (fxr < fsim[0]) {
+                    System.arraycopy(xr, 0, sim, 0, n);
+                    fsim[0] = fxr;
+                }
+                break;
+            } else if (fxr < fsim[0]) {
                 // Expand
                 reflect(xbar, sim, worst, 1 + rho * chi, -rho * chi, xc, n);
                 if (hasBounds) clip(xc, bounds, n);
@@ -231,7 +242,7 @@ final class NelderMead {
                     }
 
                     if (doshrink) {
-                        for (int i = 1; i <= n; i++) {
+                        for (int i = 1; i <= n && nfev < maxEval; i++) {
                             int iOff = i * n;
                             for (int j = 0; j < n; j++) {
                                 sim[iOff + j] = sim[j] + sigma * (sim[iOff + j] - sim[j]);
@@ -239,7 +250,6 @@ final class NelderMead {
                             if (hasBounds) clipRow(sim, iOff, bounds, n);
                             fsim[i] = safeEval(func, sim, iOff, n, xr);
                             nfev++;
-                            if (nfev >= maxEval) break;
                         }
                     }
                 }
@@ -402,7 +412,7 @@ final class NelderMead {
 
     // ── Geometry helpers ──────────────────────────────────────────────────────
 
-    private static void clip(double[] v, Bound[] bounds, int n) {
+    static void clip(double[] v, Bound[] bounds, int n) {
         for (int j = 0; j < n; j++) {
             Bound b = bounds[j];
             if (b == null) continue;

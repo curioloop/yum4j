@@ -404,6 +404,7 @@ final class SLSQPCore {
         BLAS.dset(n + 1, 0, buffer, sOff, 1);
         BLAS.dset(m > 0 ? m : 1, 0, buffer, muOff, 1);
 
+        projectOntoBounds(n, x, bounds);
         // Evaluate initial function and gradient (use temporary array to avoid overwriting buffer)
         double f = objEval.evaluate(x, n, g);
         nfev++;
@@ -815,12 +816,10 @@ final class SLSQPCore {
     private static void projectOntoBounds(int n, double[] x, Bound[] bounds) {
         for (int i = 0; i < n; i++) {
             Bound b = Bound.of(bounds, i, Bound.unbounded());
-            double lb = b.hasLower() ? b.lower() : -INF_BND;
-            double ub = b.hasUpper() ? b.upper() : INF_BND;
-            if (lb > -INF_BND && x[i] < lb) {
-                x[i] = lb;
-            } else if (ub < INF_BND && x[i] > ub) {
-                x[i] = ub;
+            if (b.hasLower() && x[i] < b.lower()) {
+                x[i] = b.lower();
+            } else if (b.hasUpper() && x[i] > b.upper()) {
+                x[i] = b.upper();
             }
         }
     }

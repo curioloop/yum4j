@@ -28,6 +28,38 @@ class HYBRSolverTest {
 
     private static final double TOL = 1e-8;
 
+    @Test
+    void defaultRelativeToleranceIsIndependentOfEquationScale() {
+        for (double scale : new double[]{1e-200, 1e-9, 1, 1e10, 1e200}) {
+            Optimization result = new HYBRProblem().equations((x, n, f, m) ->
+                    f[0] = scale * (x[0] * x[0] - 2), 1)
+                    .initialPoint(1).solve();
+            assertTrue(result.status().converged(), result.summary());
+            assertEquals(Math.sqrt(2), result.solution()[0], 1e-8);
+        }
+    }
+
+    @Test
+    void stagnationIsNotResidualConvergence() {
+        Optimization result = new HYBRProblem().equations((x, n, f, m) ->
+                f[0] = 1 + (x[0] - 1) * (x[0] - 1), 1)
+                .initialPoint(1).functionTolerance(1e-3).solve();
+        assertFalse(result.status().converged());
+        assertEquals(1, result.cost());
+    }
+
+    @Test
+    void residualToleranceTracksEquationScale() {
+        for (double scale : new double[]{1e-200, 1, 1e200}) {
+            Optimization result = new HYBRProblem().equations((x, n, f, m) ->
+                    f[0] = scale * (x[0] * x[0] - 2), 1)
+                    .initialPoint(1).functionTolerance(scale * 1e-12).solve();
+            assertEquals(Optimization.Status.FUNCTION_TOLERANCE_REACHED, result.status());
+            assertEquals(Math.sqrt(2), result.solution()[0], 1e-12);
+            assertTrue(result.cost() <= scale * 1e-12);
+        }
+    }
+
     // ── 1. Powell badly-scaled — numerical Jacobian ───────────────────────────
 
     @Test

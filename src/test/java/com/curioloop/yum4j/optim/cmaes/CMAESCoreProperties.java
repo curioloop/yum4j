@@ -298,7 +298,7 @@ public class CMAESCoreProperties {
             .solve();
 
         assertThat(result.iterations()).isLessThanOrEqualTo(maxIter);
-        assertThat(result.evaluations()).isLessThanOrEqualTo(maxEval + 100);
+        assertThat(result.evaluations()).isLessThanOrEqualTo(maxEval);
     }
 
     // ── Property 10: TolX 停止条件 ───────────────────────────────────────

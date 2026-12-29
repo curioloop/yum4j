@@ -21,6 +21,25 @@ import static org.assertj.core.api.Assertions.within;
  */
 class RobustLossTest {
 
+    @Test
+    void softL1PreservesCostAndGradientAcrossScaleExtremes() {
+        checkSoftL1(1.0, 1e200, 0.5, 1.0);
+        checkSoftL1(-1e200, 1e-200, 1.0, -1e-200);
+        checkSoftL1(1e154, 1e154, (Math.sqrt(2.0) - 1.0) * 1e308, 1e154 / Math.sqrt(2.0));
+    }
+
+    private static void checkSoftL1(double residual, double scale, double cost, double gradient) {
+        double[] f = {residual}, j = {1.0};
+        double[] separateF = f.clone(), separateJ = j.clone();
+        RobustLoss loss = RobustLoss.SOFT_L1;
+        assertThat(loss.cost(f, 1, scale)).isCloseTo(cost, within(4 * Math.ulp(cost)));
+        assertThat(loss.costAndScaleJF(f, j, 1, 1, scale)).isCloseTo(cost, within(4 * Math.ulp(cost)));
+        assertThat(f[0] * j[0]).isCloseTo(gradient, within(4 * Math.ulp(gradient)));
+        loss.scaleJF(separateF, separateJ, 1, 1, scale);
+        assertThat(separateF).containsExactly(f);
+        assertThat(separateJ).containsExactly(j);
+    }
+
     // True parameters
     static final double TRUE_A = 2.0;
     static final double TRUE_B = 1.0;

@@ -29,6 +29,13 @@ public final class LMCore {
         return BLAS.dnrm2(n, a, off, 1);
     }
 
+    private static double columnNorm(double squares, int length, double[] a, int off, int stride) {
+        // Keep the ordinary QR fast path, retrying with scaling if squares lost range.
+        if (squares < length * Double.MIN_NORMAL || Double.isInfinite(squares))
+            return BLAS.dnrm2(length, a, off, stride);
+        return Math.sqrt(squares);
+    }
+
     /**
      * Column-pivoted QR factorization: A·P = Q·R (unblocked Householder).
      *
@@ -46,7 +53,7 @@ public final class LMCore {
      * <p>Column pivoting ensures |R₁₁| ≥ |R₂₂| ≥ ··· ≥ |Rₖₖ| which improves
      * numerical stability and enables rank determination.</p>
      *
-     * <p>Extracted unchanged from the previous {@code TRFCore.qrfac} helper.</p>
+     * <p>Extracted from the previous {@code TRFCore.qrfac} helper.</p>
      *
      * @param m      number of rows in A
      * @param n      number of columns in A
@@ -99,7 +106,7 @@ public final class LMCore {
             for (int j = 0; j < n; j++) { double v = a[rowBase + j]; acnorm[acnormOff+j] += v * v; }
         }
         for (int j = 0; j < n; j++) {
-            acnorm[acnormOff+j] = Math.sqrt(acnorm[acnormOff+j]);
+            acnorm[acnormOff+j] = columnNorm(acnorm[acnormOff+j], m, a, aOff + j, n);
             rdiag[rdiagOff+j]   = acnorm[acnormOff+j];
             wa[waOff+j]         = rdiag[rdiagOff+j];
             ipvt[ipvtOff+j]     = j;
@@ -120,10 +127,14 @@ public final class LMCore {
 
             double ajnorm = 0.0;
             for (int i = j; i < m; i++) { double v = a[aOff + i * n + j]; ajnorm += v * v; }
-            ajnorm = Math.sqrt(ajnorm);
+            ajnorm = columnNorm(ajnorm, m - j, a, aOff + j * n + j, n);
             if (ajnorm == 0.0) { rdiag[rdiagOff+j] = 0.0; continue; }
             if (a[aOff + j * n + j] < 0.0) ajnorm = -ajnorm;
-            BLAS.dscal(m - j, 1.0 / ajnorm, a, aOff + j * n + j, n);
+            if (Math.abs(ajnorm) < Double.MIN_NORMAL) {
+                for (int i = j; i < m; i++) a[aOff + i * n + j] /= ajnorm;
+            } else {
+                BLAS.dscal(m - j, 1.0 / ajnorm, a, aOff + j * n + j, n);
+            }
             a[aOff + j * n + j] += 1.0;
 
             int nk = n - j - 1;
@@ -165,9 +176,8 @@ public final class LMCore {
                         double t = a[aOff + j * n + k] / rdiag[rdiagOff+k];
                         rdiag[rdiagOff+k] *= Math.sqrt(Math.max(0.0, 1.0 - t * t));
                         if (0.05 * (rdiag[rdiagOff+k] / wa[waOff+k]) * (rdiag[rdiagOff+k] / wa[waOff+k]) <= EPSMCH) {
-                            double s2 = 0.0;
-                            for (int i = j + 1; i < m; i++) { double v = a[aOff + i * n + k]; s2 += v * v; }
-                            rdiag[rdiagOff+k] = Math.sqrt(s2); wa[waOff+k] = rdiag[rdiagOff+k];
+                            rdiag[rdiagOff+k] = BLAS.dnrm2(m - j - 1, a, aOff + (j + 1) * n + k, n);
+                            wa[waOff+k] = rdiag[rdiagOff+k];
                         }
                     }
                 }

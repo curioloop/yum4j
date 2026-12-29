@@ -34,9 +34,9 @@ public final class BroydenProblem extends RootFinder<Multivariate.Objective, Bro
         return this;
     }
 
-    /** Sets the function-value tolerance. Convergence when {@code ||F(x)||₂ <= ftol}. */
+    /** Sets the function-value tolerance. Convergence when {@code max |F_i(x)| <= ftol}. */
     public BroydenProblem functionTolerance(double ftol) {
-        if (ftol <= 0) throw new IllegalArgumentException("ftol must be > 0");
+        if (!Double.isFinite(ftol) || ftol <= 0) throw new IllegalArgumentException("ftol must be finite and > 0");
         this.ftol = ftol;
         return this;
     }

@@ -159,6 +159,7 @@ public final class CMAESProblem
     public CMAESProblem maxEvaluations(int v) {
         if (v <= 0) throw new IllegalArgumentException("maxEvaluations must be positive, got " + v);
         this.maxEvaluations = v;
+        this.maxGenerations = 0;
         return this;
     }
 
@@ -173,6 +174,7 @@ public final class CMAESProblem
     public CMAESProblem maxGenerations(int n) {
         if (n <= 0) throw new IllegalArgumentException("maxGenerations must be positive, got " + n);
         this.maxGenerations = n;
+        this.maxEvaluations = 0;
         return this;
     }
 
@@ -189,7 +191,8 @@ public final class CMAESProblem
     /**
      * Sets the maximum number of resampling attempts for infeasible candidates (default 0).
      * Only effective when {@link #bounds(com.curioloop.yum4j.optim.Bound...)} is set.
-     * When 0, infeasible candidates are kept and penalised by {@code evaluateFitness}.
+     * Remaining infeasible samples are projected onto the bounds for evaluation;
+     * their original violations contribute only to the ranking penalty.
      */
     public CMAESProblem maxResample(int v) {
         if (v < 0) throw new IllegalArgumentException("maxResample must be >= 0, got " + v);
@@ -312,7 +315,7 @@ public final class CMAESProblem
     private Optimization solveIPOP(CMAESWorkspace ws, CMAESProblem cfg) {
         int currentLambda = effectiveLambda();
         double[] bestX = initialPoint.clone();
-        double bestFitness = Double.MAX_VALUE;
+        double bestFitness = Double.POSITIVE_INFINITY;
         int totalEvals = 0;
         int totalIters = 0;
         Optimization.Status lastStatus = Optimization.Status.MAX_ITERATIONS_REACHED;
@@ -336,7 +339,7 @@ public final class CMAESProblem
                 bestX = result.solution().clone();
             }
 
-            if (totalEvals >= cfg.maxEvaluations) break;
+            if (bestFitness < cfg.stopFitness || totalEvals >= cfg.maxEvaluations) break;
 
             currentLambda *= restartMode.popSizeMultiplier();
         }
@@ -350,7 +353,7 @@ public final class CMAESProblem
         int lambdaLarge = lambdaDefault;
 
         double[] bestX = initialPoint.clone();
-        double bestFitness = Double.MAX_VALUE;
+        double bestFitness = Double.POSITIVE_INFINITY;
         int totalEvals = 0;
         int totalIters = 0;
         Optimization.Status lastStatus = Optimization.Status.MAX_ITERATIONS_REACHED;
@@ -400,7 +403,7 @@ public final class CMAESProblem
                 bestX = result.solution().clone();
             }
 
-            if (totalEvals >= cfg.maxEvaluations) break;
+            if (bestFitness < cfg.stopFitness || totalEvals >= cfg.maxEvaluations) break;
         }
 
         return new Optimization(Double.NaN, bestX, bestFitness, lastStatus, totalIters, totalEvals);

@@ -108,6 +108,10 @@ public enum RobustLoss {
      */
     public void scaleJF(double[] fvec, double[] fjac, int m, int n, double fScale) {
         if (this == LINEAR) return;
+        if (this == SOFT_L1) {
+            softL1(fvec, fjac, m, n, fScale);
+            return;
+        }
         final double eps = TRFConstants.EPSMCH;
         final double invC2 = 1.0 / (fScale * fScale);
         for (int i = 0; i < m; i++) {
@@ -115,13 +119,6 @@ public enum RobustLoss {
             double z  = fi * fi * invC2;
             double rho1, rho2;
             switch (this) {
-                case SOFT_L1: {
-                    double t = 1.0 + z;
-                    double sqrtT = Math.sqrt(t);
-                    rho1 = 1.0 / sqrtT;
-                    rho2 = -0.5 / (t * sqrtT);
-                    break;
-                }
                 case HUBER: {
                     if (z <= 1.0) {
                         rho1 = 1.0; rho2 = 0.0;
@@ -167,6 +164,7 @@ public enum RobustLoss {
      * separate cost and scaling kernels.</p>
      */
     public double costAndScaleJF(double[] fvec, double[] fjac, int m, int n, double fScale) {
+        if (this == SOFT_L1) return softL1(fvec, fjac, m, n, fScale);
         if (this == LINEAR) {
             return cost(fvec, m, fScale);
         }
@@ -183,37 +181,18 @@ public enum RobustLoss {
         for (int i = 0; i < m; i++) {
             double fi = fvec[i];
             double z = fi * fi * invC2;
-            double rho0;
             double rho1;
             double rho2;
-            switch (this) {
-                case SOFT_L1: {
-                    double t = 1.0 + z;
-                    double sqrtT = Math.sqrt(t);
-                    rho0 = 2.0 * (sqrtT - 1.0);
-                    rho1 = 1.0 / sqrtT;
-                    rho2 = -0.5 / (t * sqrtT);
-                    break;
-                }
-                case HUBER: {
-                    if (z <= 1.0) {
-                        rho0 = z;
-                        rho1 = 1.0;
-                        rho2 = 0.0;
-                    } else {
-                        double sqrtZ = Math.sqrt(z);
-                        rho0 = 2.0 * sqrtZ - 1.0;
-                        rho1 = 1.0 / sqrtZ;
-                        rho2 = -0.5 / (z * sqrtZ);
-                    }
-                    break;
-                }
-                default:
-                    rho0 = z;
-                    rho1 = 1.0;
-                    rho2 = 0.0;
+            if (z <= 1.0) {
+                sum += z;
+                rho1 = 1.0;
+                rho2 = 0.0;
+            } else {
+                double sqrtZ = Math.sqrt(z);
+                sum += 2.0 * sqrtZ - 1.0;
+                rho1 = 1.0 / sqrtZ;
+                rho2 = -0.5 / (z * sqrtZ);
             }
-            sum += rho0;
 
             double jScale = rho1 + 2.0 * rho2 * z;
             if (jScale < eps) jScale = eps;
@@ -224,6 +203,27 @@ public enum RobustLoss {
             for (int j = 0; j < n; j++) fjac[rowBase + j] *= jScale;
         }
         return 0.5 * c2 * sum;
+    }
+
+    private static double softL1(double[] fvec, double[] fjac, int m, int n, double c) {
+        double sum = 0.0;
+        for (int i = 0; i < m; i++) {
+            double a = Math.abs(fvec[i]);
+            double small = Math.min(a, c);
+            double ratio = small / Math.max(a, c);
+            double h = Math.sqrt(1.0 + ratio * ratio);
+            double scaledC = a <= c ? 1.0 : ratio;
+            // Rationalize C*(hypot(C,f)-C) and normalize by max(C,|f|).
+            sum += (a / (h + scaledC)) * small;
+            if (fjac != null) {
+                // The curvature is (C/hypot(C,f))³; form f*rho' without f/C.
+                double rho1 = scaledC / h;
+                double jScale = Math.sqrt(Math.max(TRFConstants.EPSMCH, rho1 * rho1 * rho1));
+                fvec[i] = Math.copySign(small / h / jScale, fvec[i]);
+                for (int j = 0; j < n; j++) fjac[i * n + j] *= jScale;
+            }
+        }
+        return sum;
     }
 
     /**
@@ -237,6 +237,7 @@ public enum RobustLoss {
      * @return scalar cost value
      */
     public double cost(double[] fvec, int m, double fScale) {
+        if (this == SOFT_L1) return softL1(fvec, null, m, 0, fScale);
         if (this == LINEAR) {
             return 0.5 * BLAS.ddot(m, fvec, 0, 1, fvec, 0, 1);
         }
@@ -245,7 +246,6 @@ public enum RobustLoss {
         for (int i = 0; i < m; i++) {
             double z = fvec[i] * fvec[i] * invC2;
             double rho0 = switch (this) {
-                case SOFT_L1 -> 2.0 * (Math.sqrt(1.0 + z) - 1.0);
                 case HUBER -> (z <= 1.0) ? z : 2.0 * Math.sqrt(z) - 1.0;
                 case CAUCHY -> Math.log1p(z);
                 case ARCTAN -> Math.atan(z);

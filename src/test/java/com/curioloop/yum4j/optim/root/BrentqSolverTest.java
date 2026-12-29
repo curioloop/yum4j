@@ -28,6 +28,46 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SuppressWarnings("unused")
 public class BrentqSolverTest {
 
+    @Example
+    void adjacentEndpointsDoNotImplyRequestedAccuracy() {
+        double hi = Math.sqrt(2);
+        Optimization result = BrentqSolver.solve(x -> x * x - 2, Math.nextDown(hi), hi, 1e-20, 0, 5);
+        assertThat(result.status().converged()).isFalse();
+        assertThat(result.evaluations()).isEqualTo(2);
+    }
+
+    @Example
+    void sameSignSubnormalProductIsNotABracket() {
+        assertThatThrownBy(() -> BrentqSolver.solve(x -> 1e-200 * (1 + x), 1, 2, 1e-12, 0, 100))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BrentqProblem().absoluteTolerance(Double.POSITIVE_INFINITY))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BrentqProblem().relativeTolerance(Double.NaN))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Example
+    void exactRootOnFinalBisectionOfWideInterval() {
+        Optimization result = BrentqSolver.solve(x -> x, -1e308, 1e308, 1e-12, 0, 1);
+        assertThat(result.root()).isZero();
+        assertThat(result.status().converged()).isTrue();
+        assertThat(result.evaluations()).isEqualTo(3);
+        assertThat(result.iterations()).isOne();
+    }
+
+    @Example
+    void countsEndpointAndInteriorEvaluations() {
+        for (double target : new double[]{0, 2, 4}) {
+            AtomicInteger calls = new AtomicInteger();
+            Optimization result = BrentqSolver.solve(x -> {
+                calls.incrementAndGet();
+                return x * x - target;
+            }, 0, 2, 1e-12, 0, 100);
+            assertThat(result.status().converged()).isTrue();
+            assertThat(result.evaluations()).isEqualTo(calls.get());
+        }
+    }
+
     // ========================================================================
     // Property 1: Brentq convergence
     // ========================================================================

@@ -188,14 +188,13 @@ final class SubplexCore {
                 // Read fdiff (fh - fl) and cost from NM workspace (simplex still sorted)
                 double fdiff = nmWs.fsim[ns] - nmWs.fsim[0];
                 if (fdiff > fdiffMax) fdiffMax = fdiff;
-                double subCost = nmWs.fsim[0];
+                minf = nmWs.fsim[0];
 
                 // Copy subspace solution back to full x
                 for (int k = 0; k < ns; k++) {
                     x[perm[i + k]] = xs[k];
                 }
 
-                if (subCost < minf) minf = subCost;
                 nsubs++;
 
                 if (subStatus == Optimization.Status.ABNORMAL_TERMINATION) {
@@ -211,7 +210,8 @@ final class SubplexCore {
                 i += ns;
             }
 
-            if (status != Optimization.Status.MAX_EVALUATIONS_REACHED) break;
+            // Only complete sweeps can establish convergence.
+            if (i < n) break;
 
             // ── Termination tests ──────────────────────────────────────────────
 

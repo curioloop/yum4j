@@ -23,6 +23,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SuppressWarnings("unused")
 public class BroydenSolverTest {
 
+    @Example
+    void usesMaximumAbsoluteResidualForConvergenceAndCost() {
+        BroydenProblem problem = new BroydenProblem()
+                .equations((x, n, f, m) -> { f[0] = -0.9; f[1] = 0.8; }, 2)
+                .initialPoint(0, 0).maxEvaluations(1);
+        Optimization result = problem.functionTolerance(0.85).solve();
+        assertThat(result.status().converged()).isFalse();
+        assertThat(result.cost()).isEqualTo(0.9);
+        result = problem.functionTolerance(1).solve();
+        assertThat(result.status()).isEqualTo(Optimization.Status.FUNCTION_TOLERANCE_REACHED);
+        assertThat(result.cost()).isEqualTo(0.9);
+        assertThat(result.iterations()).isZero();
+        assertThat(result.evaluations()).isOne();
+    }
+
     // ========================================================================
     // Convergence on diagonally dominant linear systems
     // ========================================================================

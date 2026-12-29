@@ -640,8 +640,8 @@ public final class CMAESCore {
      * or {@code null} to continue.
      *
      * <ol>
-     *   <li><b>MaxEval</b>  — evaluations ≥ maxEvaluations</li>
      *   <li><b>StopFitness</b> — bestFitness &lt; stopFitness</li>
+     *   <li><b>MaxEval</b>  — evaluations ≥ maxEvaluations</li>
      *   <li><b>TolUpSigma</b> — σ·D_i &gt; tolUpSigma·σ₀ for any i  (divergence)</li>
      *   <li><b>ConditionCov</b> — max(D)/min(D) &gt; 1e7  (ill-conditioned C)</li>
      *   <li><b>TolX</b> — σ·max(|p_c_i|, √C_ii) &lt; tolX·σ₀ for all i  (step too small)</li>
@@ -657,12 +657,12 @@ public final class CMAESCore {
         final int D_OFF = ws.D_OFF, DIAGC = ws.DIAGC, DIAGD = ws.DIAGD, PC = ws.PC;
         final int C_OFF = ws.C_OFF;
 
-        if (ws.evaluations >= cfg.effectiveMaxEvaluations()) {
-            return Optimization.Status.MAX_EVALUATIONS_REACHED;
-        }
-
         if (bestFitness < cfg.stopFitness()) {
             return Optimization.Status.FUNCTION_TOLERANCE_REACHED;
+        }
+
+        if (ws.evaluations >= cfg.effectiveMaxEvaluations()) {
+            return Optimization.Status.MAX_EVALUATIONS_REACHED;
         }
 
         double tolUpSigma = cfg.maxSigmaRatio();
@@ -769,50 +769,56 @@ public final class CMAESCore {
     }
 
     /**
-     * Evaluates all λ offspring, applies boundary penalties, and handles NaN/Inf values.
+     * Evaluates {@code count} offspring, applies boundary penalties, and handles NaN/Inf values.
      *
      * <p>For each candidate k:</p>
      * <ol>
-     *   <li>Copy x_k into {@code ws.xbuf} and call {@code fn.evaluate(xbuf, ws.n)}.</li>
+     *   <li>Copy x_k into {@code ws.xbuf}, project onto bounds and evaluate it.</li>
      *   <li>Store raw fitness in {@code lVec[FITNESS+k]}.</li>
      *   <li>Compute boundary penalty into {@code lVec[PENALTY+k]} (no allocation).</li>
      * </ol>
      *
      * <p><b>NaN/Inf handling:</b> any non-finite fitness is replaced by the worst
-     * finite value seen in this generation.  If all λ values are non-finite,
-     * {@code false} is returned (triggers {@code CALLBACK_ERROR}).</p>
+     * finite value seen in this generation.  If all evaluated values are non-finite,
+     * {@code NaN} is returned (triggers {@code CALLBACK_ERROR}).</p>
      *
      * <p><b>Penalty scaling:</b> the raw penalty is multiplied by
      * {@code max(1, feasMax − feasMin)} so that infeasible individuals are ranked
      * worse than all feasible ones regardless of the objective scale.</p>
      *
-     * @return {@code true} if at least one finite fitness value was observed
+     * @return updated best cost, or NaN if this generation had no finite values
      */
-    static boolean evaluateFitness(CMAESWorkspace ws, Univariate.Objective fn,
-                                    Bound[] bounds) {
+    static double evaluateFitness(CMAESWorkspace ws, Univariate.Objective fn,
+                                   Bound[] bounds, int count, double[] bestX, double bestCost) {
         final int n = ws.n;
         final int lambda = ws.lambda;
         final double[] lVec = ws.lVec;
         final double[] xbuf = ws.xbuf;
         final int FITNESS = ws.FITNESS, PENALTY = ws.PENALTY;
 
-        for (int k = 0; k < lambda; k++) {
+        double worstFinite = Double.NEGATIVE_INFINITY;
+        for (int k = 0; k < count; k++) {
             BLAS.dcopy(n, ws.arx, k, lambda, xbuf, 0, 1);
+            if (bounds != null) {
+                for (int i = 0; i < n; i++) {
+                    Bound b = Bound.of(bounds, i, Bound.unbounded());
+                    xbuf[i] = Math.clamp(xbuf[i], b.lower(), b.upper());
+                }
+            }
             double f = fn.evaluate(xbuf, ws.n);
+            if (Double.isFinite(f)) {
+                if (f < bestCost) {
+                    bestCost = f;
+                    System.arraycopy(xbuf, 0, bestX, 0, n);
+                }
+                if (f > worstFinite) worstFinite = f;
+            }
             lVec[FITNESS + k] = f;
             lVec[PENALTY + k] = (bounds != null) ? computeRawPenalty(ws.arx, k, lambda, n, bounds) : 0.0;
         }
-        ws.evaluations += lambda;
-
-        double worstFinite = Double.NEGATIVE_INFINITY;
-        boolean anyFinite = false;
-        for (int k = 0; k < lambda; k++) {
-            if (Double.isFinite(lVec[FITNESS + k])) {
-                if (lVec[FITNESS + k] > worstFinite) worstFinite = lVec[FITNESS + k];
-                anyFinite = true;
-            }
-        }
-        if (!anyFinite) return false;
+        ws.evaluations += count;
+        if (worstFinite == Double.NEGATIVE_INFINITY) return Double.NaN;
+        if (count < lambda) return bestCost;
 
         for (int k = 0; k < lambda; k++) {
             if (!Double.isFinite(lVec[FITNESS + k])) {
@@ -834,7 +840,7 @@ public final class CMAESCore {
             BLAS.daxpy(lambda, valueRange, lVec, PENALTY, 1, lVec, FITNESS, 1);
         }
 
-        return true;
+        return bestCost;
     }
 
 
@@ -847,10 +853,8 @@ public final class CMAESCore {
      * (see class-level javadoc for the call order) until a stop condition is met
      * or {@code maxIterations} is reached.</p>
      *
-     * <p><b>bestX storage:</b> the current best solution is kept in {@code ws.xbuf}.
-     * This is safe because {@code evaluateFitness} writes {@code xbuf} and returns
-     * before the best-solution update overwrites it — the two uses are non-overlapping
-     * within a single iteration.</p>
+     * <p><b>bestX storage:</b> the current best solution is kept separately from
+     * {@code ws.xbuf}, which is overwritten for every candidate.</p>
      *
      * @param x0   initial point (not modified)
      * @param fn   objective function to minimise
@@ -875,7 +879,8 @@ public final class CMAESCore {
         final int PS = ws.PS, PC = ws.PC;
         final int C_OFF = ws.C_OFF, B_OFF = ws.B_OFF;
         final int FITNESS = ws.FITNESS;
-        final double[] xbuf = ws.xbuf; // dual-purpose: fn scratch + bestX storage
+        final int maxEvaluations = cfg.effectiveMaxEvaluations();
+        final double[] bestX = x0.clone();
 
         initParams(ws, maxIterations);
 
@@ -909,25 +914,24 @@ public final class CMAESCore {
         ws.iterations = 0;
         ws.evaluations = 0;
 
-        double bestFitness = Double.MAX_VALUE;
-        // bestX stored in ws.xbuf (safe: evaluateFitness writes xbuf then returns,
-        // bestX update happens after — no overlap within a single iteration)
-        System.arraycopy(x0, 0, xbuf, 0, n);
+        double bestCost = Double.POSITIVE_INFINITY;
 
         for (int iter = 1; iter <= maxIterations; iter++) {
             ws.iterations = iter;
 
             sampleOffspring(ws, diagonalOnly, rng, bounds, cfg.maxResample());
 
-            boolean valid = evaluateFitness(ws, fn, bounds);
-            if (!valid) {
-                return new Optimization(Double.NaN, xbuf.clone(), bestFitness,
+            int count = Math.min(lambda, maxEvaluations - ws.evaluations);
+            double cost = evaluateFitness(ws, fn, bounds, count, bestX, bestCost);
+            if (Double.isNaN(cost)) {
+                return new Optimization(Double.NaN, bestX, bestCost,
                     Optimization.Status.CALLBACK_ERROR, iter, ws.evaluations);
             }
+            bestCost = cost;
 
-            if (ws.evaluations >= cfg.effectiveMaxEvaluations()) {
-                return new Optimization(Double.NaN, xbuf.clone(), bestFitness,
-                    Optimization.Status.MAX_EVALUATIONS_REACHED, iter, ws.evaluations);
+            if (ws.evaluations >= maxEvaluations) {
+                return new Optimization(Double.NaN, bestX, bestCost,
+                    checkStopConditions(ws, cfg, bestCost, diagonalOnly), iter, ws.evaluations);
             }
 
             sortIndices(lVec, FITNESS, ws.arindex, lambda);
@@ -948,26 +952,19 @@ public final class CMAESCore {
                 eigenDecompose(ws);
             }
 
-            // Update best solution (xbuf is safe to overwrite here: evaluateFitness already returned)
             double iterBest = lVec[FITNESS + ws.arindex[0]];
-            if (iterBest < bestFitness) {
-                bestFitness = iterBest;
-                for (int i = 0; i < n; i++) {
-                    xbuf[i] = ws.arx[i * lambda + ws.arindex[0]];
-                }
-            }
 
             ws.fitnessHistory[ws.histHead] = iterBest;
             ws.histHead = (ws.histHead + 1) % ws.histSize;
 
-            Optimization.Status status = checkStopConditions(ws, cfg, bestFitness, diagonalOnly);
+            Optimization.Status status = checkStopConditions(ws, cfg, bestCost, diagonalOnly);
             if (status != null) {
-                return new Optimization(Double.NaN, xbuf.clone(), bestFitness,
+                return new Optimization(Double.NaN, bestX, bestCost,
                     status, iter, ws.evaluations);
             }
         }
 
-        return new Optimization(Double.NaN, xbuf.clone(), bestFitness,
+        return new Optimization(Double.NaN, bestX, bestCost,
             Optimization.Status.MAX_ITERATIONS_REACHED, maxIterations, ws.evaluations);
     }
 

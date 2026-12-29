@@ -9,7 +9,9 @@ import com.curioloop.yum4j.optim.Optimization;
 import com.curioloop.yum4j.optim.Univariate;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -531,6 +533,76 @@ class CMAESIntegrationTest {
     }
 
     // ── Stop condition tests ──────────────────────────────────────────────
+
+    @Test void testBestEvaluatedPointSurvivesLaterGenerations() {
+        assertBestEvaluatedPoint(100, 3, null, 12, Optimization.Status.MAX_ITERATIONS_REACHED);
+    }
+
+    @Test void testFullAndPartialFinalGenerationsContributeToBest() {
+        for (int budget : new int[]{2, 4, 6}) {
+            assertBestEvaluatedPoint(budget, 3, null, budget, Optimization.Status.MAX_EVALUATIONS_REACHED);
+        }
+    }
+
+    @Test void testRestartsShareBudgetAndPreserveBestPoint() {
+        for (RestartMode mode : new RestartMode[]{RestartMode.ipop(1, 2), RestartMode.bipop(1)}) {
+            assertBestEvaluatedPoint(5, 1, mode, 5, Optimization.Status.MAX_EVALUATIONS_REACHED);
+        }
+    }
+
+    @Test void targetStopsAllRestartsEvenWhenGenerationExhaustsBudget() {
+        for (RestartMode mode : new RestartMode[]{RestartMode.ipop(1, 2), RestartMode.bipop(1)}) {
+            for (int budget : new int[]{2, 4, 9}) {
+                int[] calls = {0};
+                Optimization result = Minimizer.cmaes()
+                    .initialPoint(0).populationSize(4).maxEvaluations(budget)
+                    .objective((x, n) -> { calls[0]++; return 0.5; })
+                    .stopFitness(1).restartMode(mode).random(new Random(42)).solve();
+                assertEquals(Optimization.Status.FUNCTION_TOLERANCE_REACHED, result.status());
+                assertEquals(1, result.iterations());
+                assertEquals(Math.min(4, budget), calls[0]);
+                assertEquals(calls[0], result.evaluations());
+            }
+        }
+    }
+
+    private static void assertBestEvaluatedPoint(int budget, int iterations, RestartMode mode,
+                                                 int calls, Optimization.Status status) {
+        var points = new ArrayList<double[]>();
+        Optimization result = Minimizer.cmaes()
+            .objective((x, n) -> {
+                points.add(x.clone());
+                return sphere(x, n);
+            })
+            .initialPoint(0.0, 0.0)
+            .populationSize(4)
+            .maxIterations(iterations)
+            .maxEvaluations(budget)
+            .restartMode(mode)
+            .random(new Random(42))
+            .solve();
+
+        assertEquals(status, result.status());
+        assertEquals(calls, points.size());
+        assertEquals(calls, result.evaluations());
+        double[] best = points.stream().min(Comparator.comparingDouble(x -> sphere(x, 2))).orElseThrow();
+        assertArrayEquals(best, result.solution());
+        assertEquals(sphere(best, 2), result.cost());
+    }
+
+    @Test void testBoundaryPenaltyDoesNotChangeReportedCost() {
+        Optimization result = Minimizer.cmaes()
+            .initialPoint(1.0)
+            .bounds(Bound.exactly(1.0))
+            .objective(CMAESIntegrationTest::sphere)
+            .populationSize(4)
+            .maxIterations(1)
+            .random(new Random(42))
+            .solve();
+
+        assertArrayEquals(new double[]{1.0}, result.solution());
+        assertEquals(1.0, result.cost());
+    }
 
     /** MaxEval stop: set maxEvaluations = lambda, verify MAX_EVALUATIONS_REACHED */
     @Test void testMaxEvalStop() {
