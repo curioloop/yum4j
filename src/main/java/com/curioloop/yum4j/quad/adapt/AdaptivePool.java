@@ -3,6 +3,8 @@
  */
 package com.curioloop.yum4j.quad.adapt;
 
+import com.curioloop.yum4j.quad.Quadrature;
+
 /**
  * Reusable workspace for adaptive GK15 quadrature and all adaptive-derived families.
  *
@@ -35,7 +37,7 @@ public class AdaptivePool {
     double resultError;
     int    resultIterations;
     int    resultEvaluations;
-    boolean lobattoRoundOffDetected;
+    Quadrature.Status lobattoStatus;
 
     public double resultValue()      { return resultValue; }
     public double resultError()      { return resultError; }
@@ -46,6 +48,8 @@ public class AdaptivePool {
 
     /** Ensures the arena can hold the requested number of active intervals. */
     public AdaptivePool ensure(int intervals) {
+        if (intervals <= 0 || intervals > (Integer.MAX_VALUE - GK15_SCRATCH_WIDTH) / 4)
+            throw new IllegalArgumentException("invalid adaptive workspace size");
         if (this.intervals == intervals && arena != null) return this; // fast path: already sized
         intervalLeftOffset = 0;
         intervalRightOffset = intervals;

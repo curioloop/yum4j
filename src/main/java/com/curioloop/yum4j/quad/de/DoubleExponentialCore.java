@@ -1,5 +1,6 @@
 package com.curioloop.yum4j.quad.de;
 
+import com.curioloop.yum4j.quad.Checks;
 import com.curioloop.yum4j.quad.Quadrature;
 
 import java.util.Arrays;
@@ -53,8 +54,6 @@ public final class DoubleExponentialCore {
     );
     private static final int TANH_SINH_INITIAL_ROW_LENGTH = (int) TANH_SINH_T_MAX;
     private static final double TANH_SINH_INITIAL_STEP = TANH_SINH_T_MAX / TANH_SINH_INITIAL_ROW_LENGTH;
-    private static final double[] EMPTY_DOUBLE_ARRAY = {};
-    private static final int[] EMPTY_INT_ARRAY = {};
 
     public static final double DEFAULT_TOLERANCE = ROOT_EPSILON;
     public static final int DEFAULT_TANH_SINH_REFINEMENTS = 15;
@@ -93,6 +92,8 @@ public final class DoubleExponentialCore {
     }
 
     private static Quadrature quadrature(double estimate, double error, double l1, int levels, double tolerance) {
+        if (!Double.isFinite(estimate) || !Double.isFinite(error) || !Double.isFinite(l1))
+            return new Quadrature(estimate, error, Quadrature.Status.ABNORMAL_TERMINATION, levels, 0);
         Quadrature.Status status = error <= Math.abs(tolerance * l1)
             ? Quadrature.Status.CONVERGED
             : Quadrature.Status.MAX_REFINEMENTS_REACHED;
@@ -100,11 +101,12 @@ public final class DoubleExponentialCore {
     }
 
     private static Quadrature scale(Quadrature quadrature, double factor) {
-        double magnitude = Math.abs(factor);
+        double value = quadrature.value() * factor;
+        double error = quadrature.estimatedError() * Math.abs(factor);
         return new Quadrature(
-            quadrature.value() * factor,
-            quadrature.estimatedError() * magnitude,
-            quadrature.status(),
+            value, error,
+            Double.isFinite(value) && Double.isFinite(error)
+                    ? quadrature.status() : Quadrature.Status.ABNORMAL_TERMINATION,
             quadrature.iterations(),
             quadrature.evaluations()
         );
@@ -198,9 +200,8 @@ public final class DoubleExponentialCore {
      * {@code z = +/-1} so that the mapped abscissa and endpoint distance remain accurate in
      * double precision.
      *
-     * <p>{@code minComplement} is the minimum retained value of {@code 1 - |z|} in the
-     * tanh-sinh tables. Nodes whose endpoint distance is smaller than that threshold are
-     * pruned because the outer map can no longer resolve them stably.</p>
+     * <p>Nodes with {@code 1 - |z| < minComplement} skip the callback without
+     * changing the nested grid or the shared tanh-sinh tables.</p>
      */
     public static Quadrature tanhSinh(
         DoubleUnaryOperator function,
@@ -233,7 +234,7 @@ public final class DoubleExponentialCore {
         validateRefinements(maxRefinements);
         DEPool pool = workspace != null ? workspace : new DEPool();
         double tableMinComplement = sanitizeMinComplement(minComplement);
-        DETable table = initTanhSinhTable(maxRefinements, tableMinComplement, pool);
+        DETable table = initTanhSinhTable(maxRefinements, pool);
 
         if (Double.isNaN(lower) || Double.isNaN(upper)) {
             throw new IllegalArgumentException("The domain of integration is not sensible; please check the bounds.");
@@ -252,7 +253,7 @@ public final class DoubleExponentialCore {
                 }
                 return function.applyAsDouble(t * inverse) * (1.0 + tSquared) * inverse * inverse;
             };
-            return integrateTanhSinh(transformed, table, pool, WHOLE_LINE_LIMIT, WHOLE_LINE_LIMIT, tolerance);
+            return integrateTanhSinh(transformed, table, pool, WHOLE_LINE_LIMIT, WHOLE_LINE_LIMIT, tableMinComplement, tolerance);
         }
 
         if (Double.isFinite(lower) && upper >= Double.MAX_VALUE) {
@@ -261,7 +262,7 @@ public final class DoubleExponentialCore {
                 double argument = t < 0.5 ? 2.0 * z + lower - 1.0 : lower + tc / (2.0 - tc);
                 return function.applyAsDouble(argument) * z * z;
             };
-            return scale(integrateTanhSinh(transformed, table, pool, WHOLE_LINE_LIMIT, BOOST_MIN_VALUE, tolerance), 2.0);
+            return scale(integrateTanhSinh(transformed, table, pool, WHOLE_LINE_LIMIT, BOOST_MIN_VALUE, tableMinComplement, tolerance), 2.0);
         }
 
         if (Double.isFinite(upper) && lower <= -Double.MAX_VALUE) {
@@ -270,7 +271,7 @@ public final class DoubleExponentialCore {
                 double argument = t < 0.5 ? 2.0 * z - 1.0 : tc / (2.0 - tc);
                 return function.applyAsDouble(upper - argument) * z * z;
             };
-            return scale(integrateTanhSinh(transformed, table, pool, WHOLE_LINE_LIMIT, BOOST_MIN_VALUE, tolerance), 2.0);
+            return scale(integrateTanhSinh(transformed, table, pool, WHOLE_LINE_LIMIT, BOOST_MIN_VALUE, tableMinComplement, tolerance), 2.0);
         }
 
         if (Double.isFinite(lower) && Double.isFinite(upper)) {
@@ -280,12 +281,9 @@ public final class DoubleExponentialCore {
             if (upper < lower) {
                 return scale(tanhSinh(function, upper, lower, tolerance, maxRefinements, minComplement, pool), -1.0);
             }
-            double average = 0.5 * (lower + upper);
-            double halfWidth = 0.5 * (upper - lower);
+            double halfWidth = Checks.halfWidth(lower, upper);
             double averageOverDiffMinusOne = lower / halfWidth;
             double averageOverDiffPlusOne = upper / halfWidth;
-            boolean haveSmallLeft = Math.abs(lower) < 0.5;
-            boolean haveSmallRight = Math.abs(upper) < 0.5;
 
             double leftMinComplement = Math.nextUp(averageOverDiffMinusOne) - averageOverDiffMinusOne;
             double minComplementLimit = Math.max(BOOST_MIN_VALUE, Math.nextUp(BOOST_MIN_VALUE / halfWidth));
@@ -297,35 +295,22 @@ public final class DoubleExponentialCore {
                 rightMinComplement = minComplementLimit;
             }
 
-            DoubleBinaryOperator transformed = (z, zc) -> {
-                double position;
-                if (z < -0.5) {
-                    if (haveSmallLeft) {
-                        return function.applyAsDouble(halfWidth * (averageOverDiffMinusOne - zc));
-                    }
-                    position = lower - halfWidth * zc;
-                } else if (z > 0.5) {
-                    if (haveSmallRight) {
-                        return function.applyAsDouble(halfWidth * (averageOverDiffPlusOne - zc));
-                    }
-                    position = upper - halfWidth * zc;
-                } else {
-                    position = average + halfWidth * z;
-                }
-                return function.applyAsDouble(position);
-            };
-
-            return scale(
-                integrateTanhSinh(
-                    transformed,
-                    table,
-                    pool,
-                    leftMinComplement,
-                    rightMinComplement,
-                    tolerance
-                ),
-                halfWidth
-            );
+            DEPool.FiniteMap map = pool.finiteMap();
+            map.lower = lower;
+            map.upper = upper;
+            map.halfWidth = halfWidth;
+            map.average = Checks.midpoint(lower, upper);
+            map.lowerRatio = averageOverDiffMinusOne;
+            map.upperRatio = averageOverDiffPlusOne;
+            map.smallLeft = Math.abs(lower) < 0.5;
+            map.smallRight = Math.abs(upper) < 0.5;
+            map.unary = function;
+            try {
+                return scale(integrateTanhSinh(map, table, pool, leftMinComplement,
+                        rightMinComplement, tableMinComplement, tolerance), halfWidth);
+            } finally {
+                map.unary = null;
+            }
         }
 
         throw new IllegalArgumentException("The domain of integration is not sensible; please check the bounds.");
@@ -396,21 +381,19 @@ public final class DoubleExponentialCore {
 
         DEPool pool = workspace != null ? workspace : new DEPool();
         double tableMinComplement = sanitizeMinComplement(minComplement);
-        DETable table = initTanhSinhTable(maxRefinements, tableMinComplement, pool);
-        double halfWidth = 0.5 * (upper - lower);
-        DoubleBinaryOperator transformed = (z, zc) -> {
-            if (z < 0.0) {
-                return function.applyAsDouble(
-                    0.5 * (lower - upper) * zc + lower,
-                    0.5 * (upper - lower) * zc
-                );
-            }
-            return function.applyAsDouble(
-                0.5 * (lower - upper) * zc + upper,
-                0.5 * (upper - lower) * zc
-            );
-        };
-        return scale(integrateTanhSinh(transformed, table, pool, tableMinComplement, tableMinComplement, tolerance), halfWidth);
+        DETable table = initTanhSinhTable(maxRefinements, pool);
+        double halfWidth = Checks.halfWidth(lower, upper);
+        DEPool.FiniteMap map = pool.finiteMap();
+        map.lower = lower;
+        map.upper = upper;
+        map.halfWidth = halfWidth;
+        map.binary = function;
+        try {
+            return scale(integrateTanhSinh(map, table, pool, DEFAULT_MIN_COMPLEMENT,
+                DEFAULT_MIN_COMPLEMENT, tableMinComplement, tolerance), halfWidth);
+        } finally {
+            map.binary = null;
+        }
     }
 
     /**
@@ -541,6 +524,7 @@ public final class DoubleExponentialCore {
         int row0End = row0Start + table.rowLength(0);
         double estimate0 = 0.0;
         double l10 = 0.0;
+        boolean previousNegligible = false;
         for (int offset = row0Start; offset < row0End; offset++) {
             double x = DETable.abscissa(base, table, offset);
             double y = requireFinite(function.applyAsDouble(x), "expSinh");
@@ -548,10 +532,13 @@ public final class DoubleExponentialCore {
             double weight = DETable.weight(base, table, offset);
             estimate0 += y * weight;
             l10 += Math.abs(y) * weight;
-            if (last == estimate0 && Math.abs(estimate0) != 0.0) {
-                maxAbscissa = x;
+            // A single negligible sample may lie between two widely separated peaks.
+            boolean negligible = last == estimate0 && estimate0 != 0.0;
+            if (negligible && previousNegligible) {
+                maxAbscissa = DETable.abscissa(base, table, offset - 1);
                 break;
             }
+            previousNegligible = negligible;
         }
 
         double estimate1 = estimate0;
@@ -737,7 +724,7 @@ public final class DoubleExponentialCore {
      * </pre>
      * This method applies the dyadic trapezoidal rule to the transformed kernel
      * <pre>
-     * H(t) = function(z(t), zc(t)) w(t).
+     * H(t) = function(z(t), copySign(zc(t), z(t))) w(t).
      * </pre>
      * Near {@code |z| = 1} the tables store {@code zc(t)} instead of {@code z(t)} itself,
      * because the endpoint complement is the stable quantity needed to reconstruct physical
@@ -748,13 +735,18 @@ public final class DoubleExponentialCore {
      * mapping can no longer distinguish new nodes from the endpoint in double precision.</p>
      */
     private static Quadrature integrateTanhSinh(
-        DoubleBinaryOperator function,
+        DoubleBinaryOperator transformed,
         DETable table,
         DEPool pool,
         double leftMinComplement,
         double rightMinComplement,
+        double minComplement,
         double tolerance
     ) {
+        // Keep the nested grid intact, including the midpoint and rows with no retained pairs.
+        // Only the callback is pruned; the cached rows are independent of the user's cutoff.
+        DoubleBinaryOperator function = minComplement <= DEFAULT_MIN_COMPLEMENT ? transformed
+            : (z, zc) -> Math.abs(zc) < minComplement ? 0.0 : transformed.applyAsDouble(z, zc);
         DETable base = pool.opts.baseTable();
         int rowCount = activeRowCount(base, table, pool);
         double h = TANH_SINH_INITIAL_STEP;
@@ -1076,27 +1068,22 @@ public final class DoubleExponentialCore {
         return refine;
     }
 
-    private static DETable initTanhSinhTable(int maxRefinements, double minComplement, DEPool pool) {
+    private static DETable initTanhSinhTable(int maxRefinements, DEPool pool) {
         DETable base = pool.select(DEOpts.TANH_SINH);
         int precomputedRows = base.rowCount();
         int rowCount = requestedRows(maxRefinements, precomputedRows);
-        if (rowCount <= precomputedRows && minComplement <= DEFAULT_MIN_COMPLEMENT) {
+        if (rowCount <= precomputedRows) {
             return base;
         }
         DETable rawRefine = pool.refine;
-        if (rowCount > precomputedRows && (rawRefine == null || rawRefine.rowCount() < rowCount)) {
+        if (rawRefine == null || rawRefine.rowCount() < rowCount) {
             rawRefine = rowCount <= SharedRefineTables.DEFAULT_TANH_SINH_ROW_COUNT
                 ? SharedRefineTables.TANH_SINH
                 : buildTanhSinhRefineTable(rowCount, base, precomputedRows);
             pool.refine = rawRefine;
         }
-        if (rowCount > precomputedRows) {
-            pool.refineRows = rowCount;
-        }
-        if (rowCount > precomputedRows && minComplement <= DEFAULT_MIN_COMPLEMENT) {
-            return rawRefine;
-        }
-        return viewTanhSinhTable(pool, rawRefine, rowCount, minComplement);
+        pool.refineRows = rowCount;
+        return rawRefine;
     }
 
     private static DETable buildTanhSinhRefineTable(int rowCount, DETable base, int precomputedRows) {
@@ -1200,33 +1187,6 @@ public final class DoubleExponentialCore {
         );
     }
 
-    private static DETable viewTanhSinhTable(
-        DEPool pool,
-        DETable rawRefine,
-        int rowCount,
-        double minComplement
-    ) {
-        DETable base = pool.opts.baseTable();
-        int precomputedRows = base.rowCount();
-        boolean needsExtendedRows = rowCount > precomputedRows;
-        boolean needsPrunedRows = minComplement > DEFAULT_MIN_COMPLEMENT;
-        if (!needsExtendedRows && !needsPrunedRows) {
-            return base;
-        }
-
-        int[] rowData = Arrays.copyOf(needsExtendedRows ? rawRefine.rows() : base.rows(), rowCount << 1);
-        int split = base.abscissas().length;
-        double[] extendedAbscissas = needsExtendedRows ? rawRefine.abscissas() : EMPTY_DOUBLE_ARRAY;
-        double[] extendedWeights = needsExtendedRows ? rawRefine.weights() : EMPTY_DOUBLE_ARRAY;
-        int[] firstComplements = needsExtendedRows
-            ? rawRefine.complements()
-            : EMPTY_INT_ARRAY;
-        if (needsPrunedRows) {
-            pruneToMinComplement(base.abscissas(), extendedAbscissas, split, rowData, minComplement);
-        }
-        return new DETable(extendedAbscissas, extendedWeights, rowData, firstComplements);
-    }
-
     private static int requestedRows(int maxRefinements, int precomputedRows) {
         return Math.max(precomputedRows, maxRefinements + 1);
     }
@@ -1245,31 +1205,6 @@ public final class DoubleExponentialCore {
         int index = row << 1;
         rows[index] = rowStart;
         rows[index + 1] = rowLength;
-    }
-
-    private static void pruneToMinComplement(
-        double[] abscissas,
-        double[] extendedAbscissas,
-        int split,
-        int[] rows,
-        double minComplement
-    ) {
-        for (int row = 0; row < (rows.length >>> 1); row++) {
-            int rowStart = rows[row << 1];
-            int rowLength = rows[(row << 1) + 1];
-            int keep = rowLength;
-            for (int index = 0; index < rowLength; index++) {
-                if (Math.abs(segmentedValue(abscissas, extendedAbscissas, split, rowStart + index)) <= minComplement) {
-                    keep = index;
-                    break;
-                }
-            }
-            rows[(row << 1) + 1] = keep;
-        }
-    }
-
-    private static double segmentedValue(double[] values, double[] extendedValues, int split, int index) {
-        return index < split ? values[index] : extendedValues[index - split];
     }
 
     // Tanh-sinh abscissa z(t) = tanh((pi/2) sinh(t)).

@@ -130,8 +130,8 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
         double h    = 0;
 
         while (!stepAccepted) {
-            if (hAbs < minStep) {
-                return false;  // TOO_SMALL_STEP
+            if (!Double.isFinite(hAbs) || hAbs < minStep) {
+                return false;
             }
 
             h    = hAbs * direction;
@@ -156,6 +156,7 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
 
             // Error norm
             double errorNorm = estimateErrorNorm(h, scale);
+            if (Double.isNaN(errorNorm)) return false;
 
             if (errorNorm < 1.0) {
                 double factor;
@@ -248,10 +249,10 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
 
     /**
      * DOP853 error norm:
-     *   err5 = dot(K.T, E5) / scale
-     *   err3 = dot(K.T, E3) / scale
+     *   err5 = h * dot(K.T, E5) / scale
+     *   err3 = h * dot(K.T, E3) / scale
      *   denom = err5_norm^2 + 0.01 * err3_norm^2
-     *   return |h| * err5_norm^2 / sqrt(denom * n)
+     *   return err5_norm^2 / sqrt(denom * n)
      */
     private double estimateErrorNormDop853(double h, double[] scale) {
         double[] K  = ws.K;
@@ -264,13 +265,14 @@ public class RungeKuttaCore extends IVPCore<RungeKuttaPool> {
                 e5 += E5[s] * ki;
                 e3 += E3[s] * ki;
             }
-            e5 /= scale[i];
-            e3 /= scale[i];
+            // Include the step before squaring: large slopes can require tiny steps.
+            e5 = (h * e5) / scale[i];
+            e3 = (h * e3) / scale[i];
             err5NormSq += e5 * e5;
             err3NormSq += e3 * e3;
         }
         if (err5NormSq == 0.0 && err3NormSq == 0.0) return 0.0;
-        return Math.abs(h) * err5NormSq / Math.sqrt((err5NormSq + 0.01 * err3NormSq) * n);
+        return err5NormSq / Math.sqrt((err5NormSq + 0.01 * err3NormSq) * n);
     }
 
     // -----------------------------------------------------------------------

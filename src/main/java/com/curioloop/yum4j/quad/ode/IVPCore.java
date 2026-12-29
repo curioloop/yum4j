@@ -86,8 +86,8 @@ public abstract class IVPCore<W extends IVPPool> {
     /**
      * Advances the solution by one adaptive step.
      *
-     * @return {@code true} on success; {@code false} when the step size has become too small
-     *         (step size below {@code 10 * ulp(t)})
+     * @return {@code true} on success; {@code false} if the step size is too small
+     *         or the solver encounters a numerical failure
      */
     protected abstract boolean step();
 
@@ -156,14 +156,16 @@ public abstract class IVPCore<W extends IVPPool> {
         if (intervalLength == 0.0) return 0.0;
 
         // scale[i] = atol[i] + |y0[i]| * rtol
+        // The scaled derivatives can be finite even when their squares overflow.
+        double sqrtN = Math.sqrt(n);
         double d0 = 0, d1 = 0;
         for (int i = 0; i < n; i++) {
             double scale = atol(atol, i) + Math.abs(y0[i]) * rtol;
-            d0 += (y0[i] / scale) * (y0[i] / scale);
-            d1 += (f0[i] / scale) * (f0[i] / scale);
+            d0 = Math.hypot(d0, y0[i] / scale);
+            d1 = Math.hypot(d1, f0[i] / scale);
         }
-        d0 = Math.sqrt(d0 / n);
-        d1 = Math.sqrt(d1 / n);
+        d0 /= sqrtN;
+        d1 /= sqrtN;
 
         double h0;
         if (d0 < 1e-5 || d1 < 1e-5) {
@@ -185,9 +187,9 @@ public abstract class IVPCore<W extends IVPPool> {
         for (int i = 0; i < n; i++) {
             double scale = atol(atol, i) + Math.abs(y0[i]) * rtol;
             double diff = (f1Buf[i] - f0[i]) / scale;
-            d2 += diff * diff;
+            d2 = Math.hypot(d2, diff);
         }
-        d2 = Math.sqrt(d2 / n) / h0;
+        d2 = d2 / sqrtN / h0;
 
         double h1;
         if (d1 <= 1e-15 && d2 <= 1e-15) {

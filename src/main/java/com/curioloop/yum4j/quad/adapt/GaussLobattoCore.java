@@ -3,6 +3,7 @@
  */
 package com.curioloop.yum4j.quad.adapt;
 
+import com.curioloop.yum4j.quad.Checks;
 import com.curioloop.yum4j.quad.Quadrature;
 
 import java.util.function.DoubleUnaryOperator;
@@ -21,17 +22,13 @@ import java.util.function.DoubleUnaryOperator;
  * plus the two interior Lobatto nodes of each child, instead of 8 evaluations for two
  * fresh child rules.</p>
  *
- * <p>Error estimate: |I_fine − I_coarse| where I_fine = I_left + I_right
- * and I_coarse is the parent interval estimate.</p>
+ * <p>The leading error scales as width^7, so bisection reduces it by 64.
+ * Estimate the fine rule error by |I_fine − I_coarse| / 63.</p>
  *
  * <p>Convergence criterion: totalError ≤ max(absTol, relTol·|totalEstimate|)</p>
  *
- * <p>absTol scaling: before entering recursion the effective absolute tolerance is
- * scaled by the initial full-interval estimate, matching QuantLib's behaviour:
- *   effectiveAbsTol = max(absTol, relTol · |initialEstimate|)
- * The same absolute budget is then propagated through recursion instead of being
- * halved at every level; otherwise deeply nested sub-intervals collapse toward
- * machine epsilon and spuriously exhaust the subdivision budget.</p>
+ * <p>Bisect the absolute error budget along with the interval. The caller
+ * checks the accumulated error against the final integral.</p>
  */
 final class GaussLobattoCore {
 
@@ -49,12 +46,16 @@ final class GaussLobattoCore {
     static Quadrature.Status integrate(DoubleUnaryOperator f, double min, double max,
                                        double absTol, double relTol,
                                        int maxSubdivisions, int maxEvaluations,
-                                       AdaptivePool workspace) {
-        AdaptivePool pool = workspace.ensure(maxSubdivisions);
+                                       AdaptivePool pool, boolean interiorLeft, boolean interiorRight) {
+        if (maxEvaluations < 4) {
+            pool.resultValue = pool.resultError = Double.NaN;
+            pool.resultIterations = pool.resultEvaluations = 0;
+            return Quadrature.Status.MAX_EVALUATIONS_REACHED;
+        }
 
         // Evaluate the 4-point rule on the initial interval
-        double fa = f.applyAsDouble(min);
-        double fb = f.applyAsDouble(max);
+        double fa = f.applyAsDouble(interiorLeft ? Math.nextUp(min) : min);
+        double fb = f.applyAsDouble(interiorRight ? Math.nextDown(max) : max);
         if (!Double.isFinite(fa) || !Double.isFinite(fb)) {
             pool.resultValue = Double.NaN; pool.resultError = Double.NaN;
             pool.resultIterations = 0;     pool.resultEvaluations = 2;
@@ -64,7 +65,7 @@ final class GaussLobattoCore {
         pool.resultEvaluations = 2;
         pool.resultIterations = 0;
         pool.resultError = 0.0;
-        pool.lobattoRoundOffDetected = false;
+        pool.lobattoStatus = Quadrature.Status.CONVERGED;
 
         double coarse = lobatto4(f, min, max, fa, fb, pool);
         if (!Double.isFinite(coarse)) {
@@ -73,17 +74,12 @@ final class GaussLobattoCore {
             return Quadrature.Status.ABNORMAL_TERMINATION;
         }
 
-        double effectiveAbsTol = Math.max(absTol, relTol * Math.abs(coarse));
-
         double result = refine(f, min, max, fa, fb, coarse,
-                effectiveAbsTol, relTol, maxSubdivisions, maxEvaluations, pool);
+                absTol, relTol, maxSubdivisions, maxEvaluations, pool);
 
-        Quadrature.Status status = Double.isNaN(result)
+        Quadrature.Status status = !Double.isFinite(result)
                 ? Quadrature.Status.ABNORMAL_TERMINATION
-            : (pool.resultEvaluations >= maxEvaluations ? Quadrature.Status.MAX_EVALUATIONS_REACHED
-                : (pool.resultIterations >= maxSubdivisions   ? Quadrature.Status.MAX_SUBDIVISIONS_REACHED
-                : (pool.lobattoRoundOffDetected ? Quadrature.Status.ROUND_OFF_DETECTED
-                : Quadrature.Status.CONVERGED)));
+                : pool.lobattoStatus;
 
         pool.resultValue = Double.isNaN(result) ? Double.NaN : result;
         pool.resultError = Double.isNaN(result) ? Double.NaN : pool.resultError;
@@ -100,14 +96,17 @@ final class GaussLobattoCore {
      */
     private static double lobatto4(DoubleUnaryOperator f, double a, double b,
                                    double fa, double fb, AdaptivePool pool) {
-        double h  = 0.5 * (b - a);
-        double n2 = a + h * (1.0 - INV_SQRT5);
-        double n3 = a + h * (1.0 + INV_SQRT5);
+        double h = Checks.halfWidth(a, b);
+        double m = Checks.midpoint(a, b);
+        double n2 = m - h * INV_SQRT5;
+        double n3 = m + h * INV_SQRT5;
         double fn2 = f.applyAsDouble(n2);
         double fn3 = f.applyAsDouble(n3);
         pool.resultEvaluations += 2;
         if (!Double.isFinite(fn2) || !Double.isFinite(fn3)) return Double.NaN;
-        return h * (W1 * fa + W2 * fn2 + W2 * fn3 + W1 * fb);
+        double sum = W1 * fa + W2 * fn2 + W2 * fn3 + W1 * fb;
+        if (Double.isFinite(sum)) return h * sum;
+        return h * (W1 * fa + W2 * fn2) + h * (W2 * fn3 + W1 * fb);
     }
 
     /**
@@ -122,14 +121,16 @@ final class GaussLobattoCore {
                                  double absTol, double relTol,
                                  int maxSubdivisions, int maxEvaluations,
                                  AdaptivePool pool) {
-        if (pool.resultEvaluations >= maxEvaluations || pool.resultIterations >= maxSubdivisions) {
-            pool.resultError += Math.max(absTol, Math.ulp(1.0) * Math.max(1.0, Math.abs(prevEst)));
+        if (maxEvaluations - pool.resultEvaluations < 5 || pool.resultIterations >= maxSubdivisions) {
+            pool.lobattoStatus = maxEvaluations - pool.resultEvaluations < 5
+                    ? Quadrature.Status.MAX_EVALUATIONS_REACHED : Quadrature.Status.MAX_SUBDIVISIONS_REACHED;
+            pool.resultError = Double.POSITIVE_INFINITY;
             return prevEst;
         }
 
-        double m  = 0.5 * (a + b);
+        double m = Checks.midpoint(a, b);
         if (!(m > a && m < b)) {
-            pool.lobattoRoundOffDetected = true;
+            pool.lobattoStatus = Quadrature.Status.ROUND_OFF_DETECTED;
             pool.resultError += Math.max(absTol, Math.ulp(1.0) * Math.max(1.0, Math.abs(prevEst)));
             return prevEst;
         }
@@ -144,7 +145,8 @@ final class GaussLobattoCore {
         if (!Double.isFinite(left) || !Double.isFinite(right)) return Double.NaN;
 
         double combined = left + right;
-        double error    = Math.abs(combined - prevEst);
+        if (!Double.isFinite(combined)) return Double.NaN;
+        double error = Math.abs(combined - prevEst) / 63.0;
         double tol      = Math.max(absTol, relTol * Math.abs(combined));
 
         if (error <= tol) {
@@ -155,15 +157,15 @@ final class GaussLobattoCore {
         // Protective check (QuantLib): if the sub-interval contribution is already
         // below numerical precision, further bisection cannot improve accuracy.
         if (Math.abs(combined) == 0.0 || absTol >= Math.abs(combined)) {
-            pool.lobattoRoundOffDetected = true;
+            pool.lobattoStatus = Quadrature.Status.ROUND_OFF_DETECTED;
             pool.resultError += Math.max(error, Math.ulp(1.0) * Math.max(1.0, Math.abs(combined)));
             return combined;
         }
 
         // Bisect both halves
-        double l = refine(f, a, m, fa, fm, left,  absTol, relTol,
+        double l = refine(f, a, m, fa, fm, left,  0.5 * absTol, relTol,
             maxSubdivisions, maxEvaluations, pool);
-        double r = refine(f, m, b, fm, fb, right, absTol, relTol,
+        double r = refine(f, m, b, fm, fb, right, 0.5 * absTol, relTol,
             maxSubdivisions, maxEvaluations, pool);
 
         if (!Double.isFinite(l) || !Double.isFinite(r)) return Double.NaN;

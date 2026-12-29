@@ -11,6 +11,7 @@ import java.util.function.DoubleUnaryOperator;
 final class OscillatoryCore {
 
     private static final double PI = Math.PI;
+    private static final int GK15_EVALUATIONS = 15;
     private static final double CYCLE_TOL_SCALE = 0.1;
     private static final double CYCLE_TOL_DECAY = 0.9;
     private static final double RECIPROCAL_EPS = 64.0 * Math.ulp(1.0);
@@ -59,16 +60,27 @@ final class OscillatoryCore {
         double left = min;
 
         for (int cycle = 0; cycle < maxCycles; cycle++) {
-            if (totalEvaluations >= maxEvaluations) {
+            int cycleEvaluations = maxEvaluations - totalEvaluations;
+            if (cycleEvaluations < GK15_EVALUATIONS) {
                 return resultOrDefault(bestValue, bestError, totalValue, totalError,
                         Quadrature.Status.MAX_EVALUATIONS_REACHED, totalIterations, totalEvaluations);
             }
 
             double right = left + cycleWidth;
             double cycleAbsTol = cycleTolerance(absTol, relTol, totalValue, totalVariation, factor);
-            int cycleEvaluations = Math.max(1, maxEvaluations - totalEvaluations);
-            Quadrature.Status cycleStatus = AdaptiveIntegral.integrateSegment(weighted, left, right,
-                    cycleAbsTol, 0.0, maxSubdivisions, cycleEvaluations, workspace);
+            Quadrature.Status cycleStatus;
+            if (cycle == 0 && cycleWidth > 16.0) {
+                // On a wide first cycle all GK nodes can lie beyond the decaying
+                // envelope. Use log(1 + x - min) = t² to resolve both a sharp
+                // boundary layer and the full extent of the first half-period.
+                cycleStatus = AdaptiveIntegral.integrateSegment(
+                        t -> weighted.applyAsDouble(min + Math.expm1(t * t)) * (2.0 * t * Math.exp(t * t)),
+                        0.0, Math.sqrt(Math.log1p(cycleWidth)), cycleAbsTol, 0.0,
+                        maxSubdivisions, cycleEvaluations, workspace);
+            } else {
+                cycleStatus = AdaptiveIntegral.integrateSegment(weighted, left, right,
+                        cycleAbsTol, 0.0, maxSubdivisions, cycleEvaluations, workspace);
+            }
 
             totalIterations  += workspace.resultIterations();
             totalEvaluations += workspace.resultEvaluations();
@@ -81,9 +93,8 @@ final class OscillatoryCore {
             totalVariation += Math.abs(cycleValue);
             scratch[partialSumsOffset + cycle] = totalValue;
 
-            // Only abort on hard numerical failures (NaN/Inf), not on limit-reached
-            // statuses — those are expected when per-cycle tolerance is tight.
-            if (cycleStatus == Quadrature.Status.ABNORMAL_TERMINATION
+            if (cycleStatus == Quadrature.Status.MAX_EVALUATIONS_REACHED
+                    || cycleStatus == Quadrature.Status.ABNORMAL_TERMINATION
                     || cycleStatus == Quadrature.Status.ROUND_OFF_DETECTED) {
                 return new Quadrature(totalValue, totalError,
                         cycleStatus, totalIterations, totalEvaluations);

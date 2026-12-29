@@ -41,18 +41,19 @@ public record JacobiRule(double alpha, double beta) implements GaussRule {
     @Override
     public void fillJacobi(int n, double[] diag, int diagOff, double[] offDiag, int offDiagOff) {
         double sum = alpha + beta;
-        for (int i = 0; i < n; i++) {
+        // Cancel alpha + beta analytically, including the asymmetric zero-sum case.
+        if (n == 0) return;
+        diag[diagOff] = (beta - alpha) / (sum + 2.0);
+        for (int i = 1; i < n; i++) {
             double k = i;
-            double denom = (2.0 * k + sum) * (2.0 * k + sum + 2.0);
-            diag[diagOff + i] = Math.abs(denom) <= Math.ulp(1.0)
-                    ? 0.0
-                    : (beta * beta - alpha * alpha) / denom;
+            diag[diagOff + i] = (beta - alpha) / (2.0 * k + sum + 2.0)
+                    * (sum / (2.0 * k + sum));
         }
         for (int i = 1; i < n; i++) {
             double k = i - 1.0;
             double edge = k + 1.0 + sum;
             double d0 = 2.0 * k + sum + 1.0, d1 = 2.0 * k + sum + 2.0, d2 = 2.0 * k + sum + 3.0;
-            if (Math.abs(edge) <= Math.ulp(1.0) && Math.abs(d0) <= Math.ulp(1.0)) {
+            if (i == 1) { // edge and d0 cancel, including alpha + beta = -1
                 offDiag[offDiagOff + i - 1] = Math.sqrt(
                         4.0 * (k + 1.0) * (k + 1.0 + alpha) * (k + 1.0 + beta) / (d1 * d1 * d2));
             } else {

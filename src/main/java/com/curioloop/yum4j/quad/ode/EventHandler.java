@@ -7,13 +7,14 @@ import com.curioloop.yum4j.optim.root.BrentqSolver;
 import com.curioloop.yum4j.quad.Trajectory;
 
 /**
- * ODE event detection handler, strictly following the event detection logic in scipy {@code ivp.py}.
+ * ODE event detection handler based on scipy {@code ivp.py}.
  *
  * <h2>Algorithm</h2>
  * <ol>
  *   <li>After each accepted step, evaluate {@code g(t, y)} for every registered {@link ODEEvent}.</li>
  *   <li>Detect sign changes between {@code gOld} (start of step) and {@code gNew} (end of step),
- *       filtered by each event's {@link ODEEvent.Trigger} direction.</li>
+ *       filtered by each event's {@link ODEEvent.Trigger} direction. A shared endpoint
+ *       is counted only once per detector.</li>
  *   <li>For each active event, locate the zero precisely using Brent's method on the interval
  *       {@code [tOld, tCur]}, with tolerance {@code 4 * eps}.</li>
  *   <li>If any terminal event is reached, sort active events by time and stop at the first
@@ -30,6 +31,7 @@ final class EventHandler {
 
     private final ODEEvent[] events;
     private final int[]      triggers;  // how many times each event has fired
+    private final boolean[]  zeroRecorded;
     private final double[]   gOld;             // g values at step start
     private final double[]   gNew;             // g values at step end
     private final int[]      activeTmp;        // reused active-event index buffer
@@ -50,6 +52,7 @@ final class EventHandler {
         int nd = events.length;
         this.events = events;
         this.triggers = new int[nd];
+        this.zeroRecorded = new boolean[nd];
         this.gOld            = new double[nd];
         this.gNew            = new double[nd];
         this.activeTmp       = new int[nd];
@@ -85,7 +88,9 @@ final class EventHandler {
 
         // Locate zeros for all active events via Brent's method
         for (int k = 0; k < activeCount; k++) {
-            rootsTmp[k] = solveEventEquation(events[activeTmp[k]], solver, tOld, t);
+            int i = activeTmp[k];
+            rootsTmp[k] = gOld[i] == 0 ? tOld : gNew[i] == 0 ? t
+                    : solveEventEquation(events[i], solver, tOld, t);
         }
 
         // Update occurrence counts and find first terminal event
@@ -159,7 +164,9 @@ final class EventHandler {
                 case FALLING: active = down;       break;
                 default:      active = up || down; break;
             }
-            if (active) activeTmp[count++] = i;
+            // Keep an initial zero eligible, but don't fire again when leaving a recorded zero.
+            if (active && !zeroRecorded[i]) activeTmp[count++] = i;
+            zeroRecorded[i] = gNew[i] == 0 && (zeroRecorded[i] || active);
         }
         return count;
     }
@@ -202,25 +209,23 @@ final class EventHandler {
      *
      * <p>Layout: records are stored globally in arrival order.
      * {@code tBuf[g]} and {@code yBuf[g*nSys .. (g+1)*nSys-1]} hold the g-th global record.
-     * {@code start[i]} and {@code count[i]} track each detector's contiguous slice.</p>
-     *
-     * <p>Detectors must be added in index order within each step (which {@link #process} guarantees),
-     * so that each detector's slice remains contiguous.</p>
+     * {@code detector[g]} identifies the owner even when records are interleaved.</p>
      */
     static final class EventBuffer {
         private final int   nd;    // number of detectors
         private final int   nSys;  // state dimension
-        private final int[] start; // start[i] = global index of detector i's first record
         private final int[] count; // count[i] = number of records for detector i
+        private int[]       detector;
+        private int         size;
         private double[]    tBuf;  // flat time buffer
         private double[]    yBuf;  // flat state buffer, row-major: yBuf[g*nSys .. (g+1)*nSys-1]
 
         EventBuffer(int nd, int nSys) {
             this.nd    = nd;
             this.nSys  = nSys;
-            this.start = new int[nd];
             this.count = new int[nd];
             int cap    = nd * 4;
+            this.detector = new int[cap];
             this.tBuf  = new double[cap];
             this.yBuf  = new double[cap * nSys];
         }
@@ -230,13 +235,12 @@ final class EventHandler {
          * {@code y} is copied from the provided array.
          */
         void add(int detIdx, double t, double[] y) {
-            int total = totalCount();
-            if (total == tBuf.length) grow();
-            tBuf[total] = t;
-            System.arraycopy(y, 0, yBuf, total * nSys, nSys);
+            if (size == tBuf.length) grow();
+            detector[size] = detIdx;
+            tBuf[size] = t;
+            System.arraycopy(y, 0, yBuf, size * nSys, nSys);
+            size++;
             count[detIdx]++;
-            // Shift start indices for all detectors after detIdx
-            for (int i = detIdx + 1; i < nd; i++) start[i]++;
         }
 
         /**
@@ -247,24 +251,20 @@ final class EventHandler {
             Trajectory.EventPoint[][] result = new Trajectory.EventPoint[nd][];
             for (int i = 0; i < nd; i++) {
                 result[i] = new Trajectory.EventPoint[count[i]];
-                for (int j = 0; j < count[i]; j++) {
-                    int g = start[i] + j;
-                    double[] yj = new double[nSys];
-                    System.arraycopy(yBuf, g * nSys, yj, 0, nSys);
-                    result[i][j] = new Trajectory.EventPoint(tBuf[g], yj);
-                }
+            }
+            int[] next = new int[nd];
+            for (int g = 0; g < size; g++) {
+                int i = detector[g];
+                double[] yj = new double[nSys];
+                System.arraycopy(yBuf, g * nSys, yj, 0, nSys);
+                result[i][next[i]++] = new Trajectory.EventPoint(tBuf[g], yj);
             }
             return result;
         }
 
-        private int totalCount() {
-            int s = 0;
-            for (int c : count) s += c;
-            return s;
-        }
-
         private void grow() {
             int newCap = tBuf.length * 2;
+            detector = java.util.Arrays.copyOf(detector, newCap);
             tBuf = java.util.Arrays.copyOf(tBuf, newCap);
             yBuf = java.util.Arrays.copyOf(yBuf, newCap * nSys);
         }

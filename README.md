@@ -888,9 +888,11 @@ Integrator.ode(IVPMethod)                      // → IVPIntegral (ODE IVP solve
 
 **FilonOpts**: `COS` (∫ f·cos(tx) dx), `SIN` (∫ f·sin(tx) dx)
 
-**AdaptiveRule**: `GK15` (default, degree 29, 15 evals/interval), `GAUSS_LOBATTO` (degree 5, endpoint reuse, fewer evals/subdivision)
+**Gaussian rules**: Legendre, Laguerre and Hermite use precomputed nodes and weights for 8, 16, 32, 64 and 128 points. Other orders and parameterized rules are generated on demand. An explicit `GaussPool` owns its writable arrays and reuses the eigensolver scratch space.
 
-**SampledRule**: `TRAPEZOIDAL`, `SIMPSON`, `ROMBERG` (ROMBERG not supported for cumulative)
+**AdaptiveRule**: `GK15` (default, degree 23, 15 initial evaluations, 30 per bisection), `GAUSS_LOBATTO` (degree 5, 4 initial evaluations, 5 per bisection). Both share the evaluation budget across breakpoints. The builder sorts and deduplicates breakpoints once and checks them against the current bounds on each solve. Lobatto samples interior boundaries from each side. Check `status()` before using the result.
+
+**SampledRule**: `TRAPEZOIDAL`, `SIMPSON`, `ROMBERG` (requires 2^k + 1 equally spaced samples, k ≥ 1, not supported for cumulative). Function-based Romberg evaluates the endpoints first, then new nodes at each refinement, visiting each point once with O(log n) storage. Cumulative Simpson uses paired panels and a backward correction for an unpaired final interval. Calling `samples(y)` replaces any prior function or grid and resets the spacing to 1.
 
 **Quadrature result**:
 ```java
@@ -926,7 +928,7 @@ sol.luDecompositions()     // 0 for explicit methods
 | `RK23` | Explicit | 3(2) | Non-stiff, loose tolerances |
 | `RK45` | Explicit | 5(4) | Non-stiff, general purpose (default) |
 | `DOP853` | Explicit | 8(5,3) | Non-stiff, tight tolerances |
-| `BDF` | Implicit | 1–5 | Stiff problems |
+| `BDF` | Implicit | 1–5 | Stiff problems; retries failed Newton iterations with a refreshed numerical Jacobian before reducing the step |
 | `Radau` | Implicit | 5 | Stiff problems, high accuracy |
 
 **`tolerances(rtol, atol...)`**: `atol` is scalar (applied to all components) or a per-component vector of length n.

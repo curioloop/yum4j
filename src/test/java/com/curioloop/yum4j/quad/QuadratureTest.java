@@ -6,6 +6,7 @@ package com.curioloop.yum4j.quad;
 import com.curioloop.yum4j.math.Gamma;
 import com.curioloop.yum4j.quad.adapt.AdaptivePool;
 import com.curioloop.yum4j.quad.adapt.AdaptiveIntegral;
+import com.curioloop.yum4j.quad.adapt.AdaptiveRule;
 import com.curioloop.yum4j.quad.gauss.FixedIntegral;
 import com.curioloop.yum4j.quad.gauss.rule.GeneralizedHermiteRule;
 import com.curioloop.yum4j.quad.gauss.rule.GeneralizedLaguerreRule;
@@ -27,6 +28,105 @@ class QuadratureTest {
 
     private static final double EPS = 1e-12;
     private static final double LOOSE = 1e-8;
+
+    @Test
+    void standardTablesMatchGeneratedRulesAndRemainPrivate() {
+        GaussPool pool = new GaussPool();
+        for (GaussRule rule : new GaussRule[]{GaussRule.legendre(), GaussRule.laguerre(), GaussRule.hermite()}) {
+            for (int n = 8; n <= 128; n *= 2) {
+                pool.ensure(n, rule);
+                double[] nodes = pool.nodes(), weights = pool.weights();
+                rule.generate(pool);
+                assertThat(pool.nodes()).containsExactly(nodes);
+                assertThat(pool.weights()).containsExactly(weights);
+                pool.arena()[0] = Double.NaN;
+                assertThat(new GaussPool().ensure(n, rule).nodeAt(0)).isEqualTo(nodes[0]);
+            }
+        }
+    }
+
+    @Test
+    void changingRuleAndOrderResetsTheEigenvectorRow() {
+        GaussPool pool = new GaussPool();
+        for (int n : new int[]{23, 1, 11, 17}) {
+            for (GaussRule rule : new GaussRule[]{GaussRule.jacobi(.5, -.5), GaussRule.hermite(.75)}) {
+                GaussPool fresh = new GaussPool().ensure(n, rule);
+                assertThat(pool.ensure(n, rule).weights()).containsExactly(fresh.weights());
+            }
+        }
+    }
+
+    @Test
+    void preparedBreakpointsSurviveInputMutationAndRecheckBounds() {
+        double[] points = {.75, .25, .25};
+        var p = Integrator.adaptive().breakpoints(points).function(x -> x < .25 ? 1 : 0).bounds(0, 1);
+        points[1] = points[2] = 0;
+        assertThat(p.integrate().evaluations()).isEqualTo(45);
+        assertThat(p.integrate().value()).isCloseTo(.25, offset(EPS));
+        assertThatThrownBy(() -> p.bounds(.25, 1).integrate()).isInstanceOf(IllegalArgumentException.class);
+        assertThat(p.bounds(0, 1).breakpoints(.25).integrate().evaluations()).isEqualTo(30);
+    }
+
+    @Test
+    void asymmetricJacobiHasNonzeroFirstMomentAtZeroExponentSum() {
+        for (int n : new int[]{1, 4, 16}) {
+            double integral = Integrator.weighted().rule(GaussRule.jacobi(.5, -.5))
+                    .points(n).function(x -> x).integrate();
+            assertThat(integral).isCloseTo(-Math.PI / 2, offset(EPS));
+        }
+    }
+
+    @Test
+    void adaptiveBudgetsApplyToWholePanelsAcrossBreakpoints() {
+        for (AdaptiveRule rule : AdaptiveRule.values()) {
+            int[] calls = {0};
+            var p = Integrator.adaptive().function(x -> { calls[0]++; return 1; }).bounds(0, 1).rule(rule);
+            int cost = rule == AdaptiveRule.GK15 ? 15 : 9;
+            for (int limit : new int[]{1, 5, cost - 1, cost}) {
+                calls[0] = 0;
+                Quadrature result = p.maxEvaluations(limit).integrate();
+                assertThat(result.evaluations()).isEqualTo(calls[0]).isLessThanOrEqualTo(limit);
+                assertThat(result.status()).isEqualTo(limit == cost ? Quadrature.Status.CONVERGED
+                        : Quadrature.Status.MAX_EVALUATIONS_REACHED);
+            }
+            calls[0] = 0;
+            Quadrature split = p.breakpoints(.5).maxEvaluations(2 * cost - 1).integrate();
+            assertThat(split.status()).isEqualTo(Quadrature.Status.MAX_EVALUATIONS_REACHED);
+            assertThat(split.evaluations()).isEqualTo(calls[0]).isLessThan(2 * cost);
+            Quadrature exact = p.maxSubdivisions(1).maxEvaluations(2 * cost).integrate();
+            assertThat(exact.status()).isEqualTo(Quadrature.Status.CONVERGED);
+            assertThat(exact.evaluations()).isEqualTo(2 * cost);
+        }
+    }
+
+    @Test
+    void lobattoHonorsBreakpointsAndGlobalTolerance() {
+        var p = Integrator.adaptive().rule(AdaptiveRule.GAUSS_LOBATTO).bounds(0, 1)
+                .function(x -> x >= .001 && x < .002 ? 1 : 0);
+        assertThatThrownBy(() -> p.breakpoints(2).integrate()).isInstanceOf(IllegalArgumentException.class);
+        Quadrature pulse = p.breakpoints(.001, .002).integrate();
+        assertThat(pulse.status().converged()).isTrue();
+        assertThat(pulse.value()).isCloseTo(.001, offset(EPS));
+        Quadrature wave = p.breakpoints().function(x -> Math.sin(30*x)).tolerances(1e-8, 0).integrate();
+        assertThat(wave.status().converged()).isTrue();
+        assertThat(wave.estimatedError()).isLessThanOrEqualTo(1e-8);
+        assertThat(wave.value()).isCloseTo((1 - Math.cos(30)) / 30, offset(1e-8));
+    }
+
+    @Test
+    void extremeFiniteIntervalsAndOrdinates() {
+        assertThat(Integrator.fixed().bounds(1e308, 1.1e308).points(8).function(x -> x / 1e308)
+                .integrate() / 1e307).isCloseTo(1.05, offset(EPS));
+        for (AdaptiveRule rule : AdaptiveRule.values()) {
+            var p = Integrator.adaptive().rule(rule).bounds(0, .5).function(x -> 1e308);
+            Quadrature result = p.integrate();
+            assertThat(result.status().converged()).isTrue();
+            assertThat(result.value() / 1e308).isCloseTo(.5, offset(EPS));
+            assertThat(p.bounds(0, 3).integrate().status().converged()).isFalse();
+            assertThatThrownBy(() -> p.tolerances(Double.NaN, 1e-8).integrate())
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
 
     @Test
     void fixedProblemMatchesStaticFixedQuadrature() {
@@ -859,7 +959,7 @@ class QuadratureTest {
     @Test
     void gaussLobattoUsesFewerEvaluationsPerSubdivision() {
         // For the same number of subdivisions, Gauss-Lobatto needs fewer evaluations
-        // per subdivision than GK15 due to endpoint reuse (5 new evals vs 15).
+        // per subdivision than GK15 due to endpoint reuse (5 new evals vs 30).
         // We verify this by checking evaluations / subdivisions ratio.
         Quadrature lobatto = Integrator.adaptive()
                 .function(Math::sin).bounds(0.0, Math.PI)
@@ -876,9 +976,6 @@ class QuadratureTest {
         assertThat(lobatto.status().converged()).isTrue();
         assertThat(gk15.status().converged()).isTrue();
 
-        // Lobatto: ~3 new evals per subdivision (1 midpoint + 2 interior nodes)
-        // GK15: 15 evals per subdivision
-        // So evals/subdivisions ratio should be much lower for Lobatto
         double lobattoRatio = (double) lobatto.evaluations() / Math.max(1, lobatto.iterations());
         double gk15Ratio    = (double) gk15.evaluations()    / Math.max(1, gk15.iterations());
         assertThat(lobattoRatio).isLessThan(gk15Ratio);

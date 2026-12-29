@@ -3,6 +3,7 @@
  */
 package com.curioloop.yum4j.quad.adapt;
 
+import com.curioloop.yum4j.quad.Checks;
 import com.curioloop.yum4j.quad.Quadrature;
 
 import java.util.function.DoubleUnaryOperator;
@@ -95,6 +96,11 @@ final class GK15Core {
         int gkLowerValuesOffset = pool.gkLowerValuesOffset();
         int gkUpperValuesOffset = pool.gkUpperValuesOffset();
 
+        if (maxEvaluations < 15) {
+            pool.resultValue = pool.resultError = Double.NaN;
+            pool.resultIterations = pool.resultEvaluations = 0;
+            return Quadrature.Status.MAX_EVALUATIONS_REACHED;
+        }
         int r0 = gk15(f, min, max, arena, gkLeftOffset, gkLowerValuesOffset, gkUpperValuesOffset);
         if (r0 > 0) {
             pool.resultValue = Double.NaN; pool.resultError = Double.NaN;
@@ -123,7 +129,7 @@ final class GK15Core {
                 pool.resultIterations = iterations; pool.resultEvaluations = evaluations;
                 return Quadrature.Status.MAX_SUBDIVISIONS_REACHED;
             }
-            if (evaluations + 30 > maxEvaluations) {
+            if (maxEvaluations - evaluations < 30) {
                 pool.resultValue = totalEstimate; pool.resultError = totalError;
                 pool.resultIterations = iterations; pool.resultEvaluations = evaluations;
                 return Quadrature.Status.MAX_EVALUATIONS_REACHED;
@@ -132,7 +138,7 @@ final class GK15Core {
             int split = heapPop(heap, --heapSize, arena, errorOffset);
             double lo  = arena[leftOffset  + split];
             double hi  = arena[rightOffset + split];
-            double mid = 0.5 * (lo + hi);
+            double mid = Checks.midpoint(lo, hi);
             if (!(lo < mid && mid < hi)) {
                 pool.resultValue = totalEstimate; pool.resultError = totalError;
                 pool.resultIterations = iterations; pool.resultEvaluations = evaluations;
@@ -157,6 +163,13 @@ final class GK15Core {
             estimateComp = (t - totalEstimate) - y;
             totalEstimate = t;
             totalError += arena[gkLeftOffset + 1] + arena[gkRightOffset + 1] - oldError;
+            if (!Double.isFinite(totalEstimate) || !Double.isFinite(totalError)) {
+                pool.resultValue = pool.resultError = Double.NaN;
+                pool.resultIterations = iterations;
+                pool.resultEvaluations = evaluations;
+                return Quadrature.Status.ABNORMAL_TERMINATION;
+            }
+            totalError = Math.max(0.0, totalError);
 
             // Reuse split slot for left child, append right child at next free slot
             int newIdx = count;
@@ -251,8 +264,8 @@ final class GK15Core {
     private static int gk15(DoubleUnaryOperator f, double min, double max,
                             double[] scratch, int outOffset,
                             int lowerValuesOffset, int upperValuesOffset) {
-        double center = 0.5 * (min + max);
-        double halfLength = 0.5 * (max - min);
+        double center = Checks.midpoint(min, max);
+        double halfLength = Checks.halfWidth(min, max);
 
         double fc = f.applyAsDouble(center);
         if (!Double.isFinite(fc)) {
@@ -290,6 +303,21 @@ final class GK15Core {
             }
         }
 
+        if (!Double.isFinite(resAbs)) {
+            // Retry from cached ordinates, leaving headroom for both sums and deviations.
+            fc *= 0.125;
+            halfLength *= 8;
+            resGauss = WG[3] * fc;
+            resKronrod = WGK[7] * fc;
+            resAbs = Math.abs(resKronrod);
+            for (int i = 0; i < 7; i++) {
+                double a = scratch[lowerValuesOffset + i] *= 0.125;
+                double b = scratch[upperValuesOffset + i] *= 0.125;
+                resKronrod += WGK[i] * (a + b);
+                resAbs += WGK[i] * (Math.abs(a) + Math.abs(b));
+                if ((i & 1) != 0) resGauss += WG[i / 2] * (a + b);
+            }
+        }
         double mean = 0.5 * resKronrod;
         double resAsc = WGK[7] * Math.abs(fc - mean);
         for (int i = 0; i < 7; i++) {
@@ -301,7 +329,8 @@ final class GK15Core {
         resAbs *= halfLength;
         resAsc *= halfLength;
         scratch[outOffset + 1] = rescaleError((resKronrod - resGauss) * halfLength, resAbs, resAsc);
-        return -evaluations; // success
+        return Double.isFinite(scratch[outOffset]) && Double.isFinite(scratch[outOffset + 1])
+                ? -evaluations : evaluations;
     }
 
     private static double rescaleError(double error, double resultAbs, double resultAsc) {

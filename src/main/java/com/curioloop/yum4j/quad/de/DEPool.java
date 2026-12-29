@@ -3,6 +3,9 @@
  */
 package com.curioloop.yum4j.quad.de;
 
+import java.util.function.DoubleBinaryOperator;
+import java.util.function.DoubleUnaryOperator;
+
 /**
  * Reusable workspace for double-exponential quadrature tables.
  *
@@ -21,13 +24,43 @@ package com.curioloop.yum4j.quad.de;
  *
  * <p>Pass a single {@code DEPool} to repeated {@link DoubleExponentialIntegral#integrate(DEPool)}
  * or low-level {@link DoubleExponentialCore} calls to avoid rebuilding the refined rows on each
- * integration.</p>
+ * integration. A pool is for one active solve at a time.</p>
  */
 public final class DEPool {
 
     DEOpts opts;
     DETable refine;
     int refineRows;
+    private FiniteMap finite;
+
+    FiniteMap finiteMap() {
+        if (finite == null) finite = new FiniteMap();
+        return finite;
+    }
+
+    static final class FiniteMap implements DoubleBinaryOperator {
+        DoubleUnaryOperator unary;
+        DoubleBinaryOperator binary;
+        double lower, upper, halfWidth, average, lowerRatio, upperRatio;
+        boolean smallLeft, smallRight;
+
+        @Override
+        public double applyAsDouble(double z, double zc) {
+            if (binary != null) {
+                double distance = halfWidth * Math.abs(zc);
+                return binary.applyAsDouble(z < 0.0 ? lower + distance : upper - distance, distance);
+            }
+            double x;
+            if (z < -0.5) {
+                x = smallLeft ? halfWidth * (lowerRatio - zc) : lower - halfWidth * zc;
+            } else if (z > 0.5) {
+                x = smallRight ? halfWidth * (upperRatio - zc) : upper - halfWidth * zc;
+            } else {
+                x = average + halfWidth * z;
+            }
+            return unary.applyAsDouble(x);
+        }
+    }
 
     public DEPool() {
     }

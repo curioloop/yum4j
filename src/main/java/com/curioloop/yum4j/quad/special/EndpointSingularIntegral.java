@@ -11,6 +11,7 @@ import com.curioloop.yum4j.quad.de.DEPool;
 import com.curioloop.yum4j.quad.gauss.GaussPool;
 import com.curioloop.yum4j.quad.gauss.GaussRule;
 
+import java.util.function.DoubleBinaryOperator;
 import java.util.function.DoubleUnaryOperator;
 
 /**
@@ -47,6 +48,7 @@ public class EndpointSingularIntegral implements Integral<Quadrature, GaussPool>
     private transient GaussRule algebraicRule;
     private transient GaussPool algebraicWorkspace;
     private transient DEPool logarithmicWorkspace;
+    private transient DoubleBinaryOperator logTransform;
 
     EndpointSingularIntegral() {}
 
@@ -57,11 +59,13 @@ public class EndpointSingularIntegral implements Integral<Quadrature, GaussPool>
     }
 
     public EndpointSingularIntegral function(DoubleUnaryOperator function) {
+        this.logTransform = null;
         this.function = function;
         return this;
     }
 
     public EndpointSingularIntegral bounds(double min, double max) {
+        this.logTransform = null;
         this.min = min;
         this.max = max;
         return this;
@@ -72,11 +76,13 @@ public class EndpointSingularIntegral implements Integral<Quadrature, GaussPool>
         this.alpha = alpha;
         this.beta = beta;
         this.algebraicRule = null;
+        this.logTransform = null;
         return this;
     }
 
     public EndpointSingularIntegral opts(EndpointOpts opts) {
         Objects.requireNonNull(opts, "opts must not be null");
+        this.logTransform = null;
         this.opts = opts;
         return this;
     }
@@ -135,18 +141,9 @@ public class EndpointSingularIntegral implements Integral<Quadrature, GaussPool>
             if (this.logarithmicWorkspace == null) this.logarithmicWorkspace = new DEPool();
             workspace = this.logarithmicWorkspace;
         }
-        return EndpointSingularCore.logarithmic(
-            function,
-            min,
-            max,
-            alpha,
-            beta,
-            opts,
-            absTol,
-            relTol,
-            maxRefinements,
-            workspace
-        );
+        if (logTransform == null)
+            logTransform = EndpointSingularCore.logTransform(function, min, max, alpha, beta, opts);
+        return EndpointSingularCore.logarithmic(logTransform, absTol, relTol, maxRefinements, workspace);
     }
 
     private void validateState() {

@@ -113,20 +113,30 @@ final class EndpointSingularCore {
     // Double-exponential quadrature with endpoint power preconditioning
     // -----------------------------------------------------------------------
 
-    static Quadrature logarithmic(DoubleUnaryOperator function, double min, double max,
-                                  double alpha, double beta, EndpointOpts opts,
-                                  double absTol, double relTol, int maxRefinements,
-                                  DEPool workspace) {
+    static DoubleBinaryOperator logTransform(DoubleUnaryOperator function, double min, double max,
+                                           double alpha, double beta, EndpointOpts opts) {
         double interval = max - min;
+        double logInterval = Math.log(interval);
+        if (alpha == 0.0 && beta == 0.0) {
+            // The power map is the identity. Use the complement on the near
+            // side and log1p on the far side even if 1 - complement rounds to 1.
+            return (u, c) -> {
+                boolean left = u <= 0.5;
+                double point = left ? min + interval * c : max - interval * c;
+                double value = function.applyAsDouble(point) * interval;
+                if (opts.logLeft) value *= logInterval + (left ? Math.log(c) : Math.log1p(-c));
+                if (opts.logRight) value *= logInterval + (left ? Math.log1p(-c) : Math.log(c));
+                return value;
+            };
+        }
         double leftExponent = alpha + 1.0;
         double rightExponent = beta + 1.0;
         double inverseLeftExponent = 1.0 / leftExponent;
         double inverseRightExponent = 1.0 / rightExponent;
-        double logInterval = Math.log(interval);
         double intervalWeightLog = (alpha + beta + 1.0) * logInterval;
         double denominatorExponent = alpha + beta + 2.0;
 
-        DoubleBinaryOperator transformed = (unitPosition, unitComplement) -> {
+        return (unitPosition, unitComplement) -> {
             double complement = Math.abs(unitComplement);
             double leftUnit;
             double rightUnit;
@@ -164,16 +174,23 @@ final class EndpointSingularCore {
             }
             return value;
         };
+    }
 
+    static Quadrature logarithmic(DoubleBinaryOperator transformed, double absTol, double relTol,
+                                  int maxRefinements, DEPool workspace) {
+        class Counted implements DoubleBinaryOperator {
+            int evaluations;
+
+            @Override
+            public double applyAsDouble(double position, double complement) {
+                evaluations++;
+                return transformed.applyAsDouble(position, complement);
+            }
+        }
+        Counted counted = new Counted();
         Quadrature best = null;
         double tolerance = initialDeTolerance(absTol, relTol);
-        int totalEvaluations = 0;
         for (int attempt = 0; attempt < DE_TOLERANCE_RETRIES; attempt++) {
-            int[] attemptEvaluations = {0};
-            DoubleBinaryOperator counted = (unitPosition, unitComplement) -> {
-                attemptEvaluations[0]++;
-                return transformed.applyAsDouble(unitPosition, unitComplement);
-            };
             Quadrature current;
             try {
                 current = DoubleExponentialCore.tanhSinh(
@@ -186,10 +203,8 @@ final class EndpointSingularCore {
                     workspace
                 );
             } catch (ArithmeticException ex) {
-                totalEvaluations += attemptEvaluations[0];
                 break;
             }
-            totalEvaluations += attemptEvaluations[0];
             if (best == null || current.estimatedError() <= best.estimatedError()) {
                 best = current;
             }
@@ -199,7 +214,7 @@ final class EndpointSingularCore {
                     current.estimatedError(),
                     Quadrature.Status.CONVERGED,
                     current.iterations(),
-                    totalEvaluations
+                    counted.evaluations
                 );
             }
 
@@ -211,12 +226,12 @@ final class EndpointSingularCore {
         }
 
         if (best == null) {
-            return new Quadrature(Double.NaN, Double.NaN, Quadrature.Status.ABNORMAL_TERMINATION, 0, totalEvaluations);
+            return new Quadrature(Double.NaN, Double.NaN, Quadrature.Status.ABNORMAL_TERMINATION, 0, counted.evaluations);
         }
         Quadrature.Status status = meetsTolerance(best, absTol, relTol)
             ? Quadrature.Status.CONVERGED
             : Quadrature.Status.MAX_REFINEMENTS_REACHED;
-        return new Quadrature(best.value(), best.estimatedError(), status, best.iterations(), totalEvaluations);
+        return new Quadrature(best.value(), best.estimatedError(), status, best.iterations(), counted.evaluations);
     }
 
     private static double powScale(double base, double exponent) {

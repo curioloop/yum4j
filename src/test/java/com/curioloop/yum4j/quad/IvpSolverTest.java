@@ -16,6 +16,20 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class IvpSolverTest {
 
+    @Test
+    void bdfRefreshesStaleNumericalJacobianOnNewtonFailure() {
+        Trajectory result = new IVPIntegral(IVPMethod.BDF)
+                .equation((t, y, f) -> f[0] = -Math.sin(t) - 1e5 * t * (y[0] - Math.cos(t)))
+                .bounds(0, 1).initialState(1).tolerances(1e-6, 1e-9).integrate();
+        assertEquals(Trajectory.Status.SUCCESS, result.status());
+        assertTrue(result.jacobianEvaluations() > 1);
+        assertTrue(result.functionEvaluations() < 1000);
+        double[] t = result.timeSeries().t(), y = result.timeSeries().y();
+        assertEquals(1.0, t[t.length - 1]);
+        for (int i = 0; i < t.length; i++)
+            assertEquals(Math.cos(t[i]), y[i], 2e-6);
+    }
+
     // -----------------------------------------------------------------------
     // Test functions (corresponding to scipy test_ivp.py)
     // -----------------------------------------------------------------------
@@ -197,6 +211,53 @@ class IvpSolverTest {
     // 4. Event detection (scipy test_events)
     // -----------------------------------------------------------------------
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void eventsKeepDetectorOrderAcrossStepsAndAtTermination(boolean backward) {
+        double start = backward ? 1 : 0;
+        double first = backward ? .8 : .2;
+        double last = backward ? .2 : .8;
+        var trigger = backward ? ODEEvent.Trigger.FALLING : ODEEvent.Trigger.RISING;
+        for (double step : new double[]{.25, 1}) {
+            var sol = new IVPIntegral(IVPMethod.RK45).bounds(start, 1 - start).initialState(start)
+                    .equation((t, y, dy) -> dy[0] = 1).firstStep(step).maxStep(step)
+                    .detectors(new ODEEvent((t, y) -> t - last, trigger, 1),
+                            new ODEEvent((t, y) -> t - first, trigger, 0),
+                            new ODEEvent((t, y) -> t - (backward ? .1 : .9), trigger, 1))
+                    .integrate();
+            assertEquals(Trajectory.Status.EVENT, sol.status());
+            assertEquals(last, sol.timeSeries().t()[sol.timeSeries().t().length - 1], 1e-14);
+            assertEquals(0, sol.events()[2].length);
+            for (int i = 0; i < 2; i++) {
+                assertEquals(1, sol.events()[i].length);
+                assertEquals(i == 0 ? last : first, sol.events()[i][0].t(), 1e-14);
+                assertEquals(i == 0 ? last : first, sol.events()[i][0].y()[0], 1e-14);
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void sharedEndpointCountsOncePerDetector(boolean backward) {
+        double start = backward ? 1 : 0;
+        var problem = new IVPIntegral(IVPMethod.RK23).bounds(start, 1 - start).initialState(start)
+                .equation((t, y, dy) -> dy[0] = 1).firstStep(.5).maxStep(.5)
+                .detectors(new ODEEvent((t, y) -> t - .5, ODEEvent.Trigger.EITHER, 2),
+                        new ODEEvent((t, y) -> t - start, ODEEvent.Trigger.EITHER, 0));
+        var sol = problem.integrate();
+        assertEquals(Trajectory.Status.SUCCESS, sol.status());
+        assertEquals(1, sol.events()[0].length);
+        assertEquals(.5, sol.events()[0][0].t());
+        assertEquals(1, sol.events()[1].length);
+        assertEquals(start, sol.events()[1][0].t());
+
+        double second = backward ? .25 : .75;
+        var twice = problem.detectors(new ODEEvent((t, y) -> (t - .5) * (t - second),
+                ODEEvent.Trigger.EITHER, 2)).firstStep(.125).maxStep(.125).integrate();
+        assertEquals(Trajectory.Status.EVENT, twice.status());
+        assertEquals(2, twice.events()[0].length);
+        assertEquals(.5, twice.events()[0][0].t());
+        assertEquals(second, twice.events()[0][1].t());
+    }
+
     @Test
     void eventProjectileLanding() {
         Trajectory sol = new IVPIntegral(IVPMethod.RK45)
@@ -332,6 +393,37 @@ class IvpSolverTest {
         var last = problem.evalAt(null).denseOutput(false).integrate(pool).timeSeries();
         assertArrayEquals(new double[]{1}, last.t());
         assertArrayEquals(new double[]{plain.timeSeries().y()[4]}, last.y());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"RK23", "RK45", "DOP853"})
+    void largeFiniteSlopeDoesNotOverflowInitialNorm(String method) {
+        for (double end : new double[]{1, -1}) {
+            int[] calls = {0};
+            var sol = new IVPIntegral(IVPMethod.valueOf(method)).bounds(0, end).initialState(1, 0)
+                    .equation((t, y, dy) -> {
+                        if (++calls[0] > 5000) fail("step selection stalled");
+                        dy[0] = 1e200;
+                        dy[1] = -1e200;
+                    }).finalOnly().integrate();
+            assertEquals(Trajectory.Status.SUCCESS, sol.status());
+            assertArrayEquals(new double[]{end}, sol.timeSeries().t());
+            assertArrayEquals(new double[]{end * 1e200, -end * 1e200}, sol.timeSeries().y(), 1e187);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"RK23", "RK45", "DOP853"})
+    void nonFiniteInitialStepOrRejectedTrialFailsWithoutLooping(String method) {
+        for (double step : new double[]{Double.NaN, .5}) {
+            int[] calls = {0};
+            var sol = new IVPIntegral(IVPMethod.valueOf(method)).bounds(1, 0).initialState(3)
+                    .firstStep(step).equation((t, y, dy) -> {
+                        if (++calls[0] > 500) fail("NaN step rejection stalled");
+                        dy[0] = t == 1 ? 1 : Double.NaN;
+                    }).integrate();
+            assertEquals(Trajectory.Status.FAILED, sol.status());
+            assertArrayEquals(new double[]{1}, sol.timeSeries().t());
+            assertArrayEquals(new double[]{3}, sol.timeSeries().y());
+        }
     }
 
     @Test

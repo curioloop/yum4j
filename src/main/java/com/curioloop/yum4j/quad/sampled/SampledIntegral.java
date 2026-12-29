@@ -42,13 +42,12 @@ public class SampledIntegral implements Integral<Double, Void> {
 
     /** Sets equally spaced sample values with spacing {@code dx = 1}. */
     public SampledIntegral samples(double[] y) {
-        this.y = y;
-        this.x = null;
-        return this;
+        return samples(y, 1.0);
     }
 
     /** Sets equally spaced sample values with the given spacing. */
     public SampledIntegral samples(double[] y, double dx) {
+        this.function = null;
         this.y = y;
         this.x = null;
         this.dx = dx;
@@ -57,6 +56,7 @@ public class SampledIntegral implements Integral<Double, Void> {
 
     /** Sets sample values at explicit coordinates (must be strictly increasing). */
     public SampledIntegral samples(double[] x, double[] y) {
+        this.function = null;
         this.x = x;
         this.y = y;
         return this;
@@ -74,10 +74,11 @@ public class SampledIntegral implements Integral<Double, Void> {
      *
      * <p>For TRAPEZOIDAL and SIMPSON rules this path is zero-allocation: the function
      * is evaluated once per point and the running sum is accumulated directly.
-     * For ROMBERG the function values are stored in a temporary array.</p>
+     * ROMBERG visits endpoints first, then the new points on each nested grid,
+     * keeping one extrapolation row of size O(log n).</p>
      *
      * @param f      integrand
-     * @param n      number of evaluation points (≥ 2 for TRAPEZOIDAL/ROMBERG, ≥ 3 for SIMPSON)
+     * @param n      number of evaluation points (≥ 2 for TRAPEZOIDAL, ≥ 3 for SIMPSON/ROMBERG)
      * @param a      lower bound
      * @param b      upper bound
      */
@@ -115,7 +116,7 @@ public class SampledIntegral implements Integral<Double, Void> {
         switch (rule) {
             case TRAPEZOIDAL: return trapezoidalFn(n, h);
             case SIMPSON:     return simpsonFn(n, h);
-            case ROMBERG:     return rombergFn(n, h);
+            case ROMBERG:     return romberg(n - 1, h);
             default: throw new IllegalStateException("Unknown rule: " + rule);
         }
     }
@@ -145,20 +146,6 @@ public class SampledIntegral implements Integral<Double, Void> {
         for (int i = 1; i < n - 1; i++)
             sum += (i % 2 == 0 ? 2.0 : 4.0) * function.applyAsDouble(fnMin + i * h);
         return h / 3.0 * sum;
-    }
-
-    /**
-     * Romberg extrapolation on equally spaced function evaluations.
-     * Requires n = 2^k + 1; allocates a temporary array of size n.
-     */
-    private double rombergFn(int n, double h) {
-        int intervals = n - 1;
-        if ((intervals & (intervals - 1)) != 0)
-            throw new IllegalArgumentException("Romberg requires n = 2^k + 1");
-        y = new double[n];
-        for (int i = 0; i < n; i++) y[i] = function.applyAsDouble(fnMin + i * h);
-        dx = h;
-        return rombergY();
     }
 
     // -----------------------------------------------------------------------
@@ -203,19 +190,24 @@ public class SampledIntegral implements Integral<Double, Void> {
         double integral = 0.0;
         for (int i = 1; i < n - 1; i += 2) {
             double h0 = x[i] - x[i-1], h1 = x[i+1] - x[i];
-            double h0p3 = h0*h0*h0, h1p3 = h1*h1*h1, hph = h0 + h1;
-            integral += ((2*h0p3 - h1p3 + 3*h1*h0*h0) / (6*h0*hph)) * y[i-1]
-                      + ((h0p3 + h1p3 + 3*h0*h1*hph) / (6*h0*h1)) * y[i]
-                      + ((-h0p3 + 2*h1p3 + 3*h0*h1*h1) / (6*h1*hph)) * y[i+1];
+            integral += simpsonPanel(h0, h1, y[i-1], y[i], y[i+1]);
         }
         if ((n & 1) == 0) {
             double h0 = x[n-2]-x[n-3], h1 = x[n-1]-x[n-2];
-            double h1p2 = h1*h1, h1p3 = h1p2*h1, hph = h0 + h1;
-            integral += (-h1p3 / (6*h0*hph)) * y[n-3]
-                      + ((h1p2 + 3*h0*h1) / (6*h0)) * y[n-2]
-                      + ((2*h1p2 + 3*h0*h1) / (6*hph)) * y[n-1];
+            integral += simpsonHalf(h1, h0, y[n-1], y[n-2], y[n-3]);
         }
         return integral;
+    }
+
+    // Use differences about the middle sample to preserve constants on skew grids.
+    static double simpsonPanel(double h0, double h1, double a, double b, double c) {
+        return (h0 + h1) * (b + (1.0 / 6) * ((2 - h1/h0) * (a-b) + (2 - h0/h1) * (c-b)));
+    }
+
+    // Integrate the first interval; reverse both spacings and samples for the last.
+    static double simpsonHalf(double h0, double h1, double a, double b, double c) {
+        double r = h0 / (h0 + h1);
+        return h0 * (b + (1.0 / 6) * ((3 - r) * (a-b) - r * (h0/h1) * (c-b)));
     }
 
     // -----------------------------------------------------------------------
@@ -224,32 +216,50 @@ public class SampledIntegral implements Integral<Double, Void> {
 
     private double rombergY() {
         validateSamples(3, "romberg");
-        validateDx();
         int intervals = y.length - 1;
-        if ((intervals & (intervals - 1)) != 0)
+        double spacing = dx;
+        if (x == null) {
+            validateDx();
+        } else {
+            validateCoordinates(3, "romberg");
+            spacing = (x[intervals] - x[0]) / intervals;
+            double tolerance = 4 * Math.ulp(Math.max(Math.abs(x[0]), Math.abs(x[intervals])));
+            for (int i = 1; i < intervals; i++) {
+                if (!Double.isFinite(spacing) || Math.abs((x[i] - x[0]) - i * spacing) > tolerance)
+                    throw new IllegalArgumentException("Romberg requires equally spaced coordinates");
+            }
+        }
+        return romberg(intervals, spacing);
+    }
+
+    private double romberg(int intervals, double spacing) {
+        if (intervals < 2 || (intervals & (intervals - 1)) != 0)
             throw new IllegalArgumentException("Romberg requires sample count 2^k + 1");
-
-        int levels = 0;
-        for (int n = intervals; n > 1; n >>= 1) levels++;
-
-        double[] prev = new double[levels + 1], curr = new double[levels + 1];
-        double h = dx * intervals;
-        prev[0] = 0.5 * h * (y[0] + y[y.length - 1]);
+        int levels = Integer.numberOfTrailingZeros(intervals);
+        double[] row = new double[levels + 1];
+        double h = spacing * intervals;
+        row[0] = 0.5 * h * (function == null ? y[0] + y[intervals]
+                : function.applyAsDouble(fnMin) + function.applyAsDouble(fnMin + h));
 
         int step = intervals;
         for (int level = 1; level <= levels; level++) {
             h *= 0.5; step >>= 1;
             double estimate = 0.0;
-            for (int j = step; j < intervals; j += step << 1) estimate += y[j];
-            curr[0] = h * estimate + 0.5 * prev[0];
+            if (function == null) {
+                for (int j = step; j < intervals; j += step << 1) estimate += y[j];
+            } else {
+                for (int j = step; j < intervals; j += step << 1)
+                    estimate += function.applyAsDouble(fnMin + j * spacing);
+            }
+            // Append the new trapezoid, then overwrite the previous row right to left.
+            row[level] = h * estimate + 0.5 * row[level-1];
             double factor = 4.0;
-            for (int order = 1; order <= level; order++) {
-                curr[order] = (factor * curr[order-1] - prev[order-1]) / (factor - 1.0);
+            for (int i = level - 1; i >= 0; i--) {
+                row[i] = (factor * row[i+1] - row[i]) / (factor - 1.0);
                 factor *= 4.0;
             }
-            double[] swap = prev; prev = curr; curr = swap;
         }
-        return prev[levels];
+        return row[0];
     }
 
     // -----------------------------------------------------------------------
@@ -262,13 +272,15 @@ public class SampledIntegral implements Integral<Double, Void> {
     }
 
     private void validateDx() {
-        if (!(dx > 0.0)) throw new IllegalArgumentException("dx must be > 0");
+        if (!(dx > 0.0) || !Double.isFinite(dx)) throw new IllegalArgumentException("dx must be > 0 and finite");
     }
 
     private void validateCoordinates(int min, String method) {
         if (x == null || y == null) throw new IllegalStateException("samples not set; call .samples(x, y) before .integrate()");
         if (x.length != y.length) throw new IllegalArgumentException("x and y must have the same length");
         if (x.length < min) throw new IllegalArgumentException(method + " requires at least " + min + " samples");
+        if (!Double.isFinite(x[0]) || !Double.isFinite(x[x.length-1]))
+            throw new IllegalArgumentException("x must be finite");
         for (int i = 1; i < x.length; i++)
             if (!(x[i] > x[i-1])) throw new IllegalArgumentException("x must be strictly increasing");
     }

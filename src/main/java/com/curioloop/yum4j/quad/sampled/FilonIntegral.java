@@ -111,12 +111,23 @@ public class FilonIntegral implements Integral<Double, Void> {
         final double theta3 = theta2 * theta;
 
         // Filon coefficients (A&S §25.4.62)
-        final double sinT  = Math.sin(theta);
-        final double cosT  = Math.cos(theta);
-        final double sin2T = Math.sin(2 * theta);
-        final double alpha = 1.0 / theta + sin2T / (2 * theta2) - 2 * sinT * sinT / theta3;
-        final double beta  = 2.0 * ((1 + cosT * cosT) / theta2 - sin2T / theta3);
-        final double gamma = 4.0 * (sinT / theta3 - cosT / theta2);
+        final double alpha, beta, gamma;
+        if (theta <= 0.25) {
+            // Maclaurin series after cancellation of the inverse powers of theta.
+            double z = theta2;
+            alpha = theta3 * (2.0/45 + z * (-2.0/315 + z * (2.0/4725 + z * (-1.7102239324461548e-5
+                    + z * (4.698417396830095e-7 - z * 9.39683479366019e-9)))));
+            beta = 2.0/3 + z * (2.0/15 + z * (-4.0/105 + z * (2.0/567 + z * (-1.7957351290684624e-4
+                    + z * (5.92000592000592e-6 - z * 1.3782024364034945e-7)))));
+            gamma = 4.0/3 + z * (-2.0/15 + z * (1.0/210 + z * (-1.0/11340 + z * (1.0020843354176687e-6
+                    + z * (-7.708341041674375e-9 + z * 4.282411689819097e-11)))));
+        } else {
+            double sinT = Math.sin(theta), cosT = Math.cos(theta);
+            double sin2T = Math.sin(2 * theta);
+            alpha = 1.0 / theta + sin2T / (2 * theta2) - 2 * sinT * sinT / theta3;
+            beta  = 2.0 * ((1 + cosT * cosT) / theta2 - sin2T / theta3);
+            gamma = 4.0 * (sinT / theta3 - cosT / theta2);
+        }
 
         // Evaluate f and accumulate sums in a single pass — no x[] array needed.
         // trig1 = sin (cosine kernel) or cos (sine kernel)  — used for endpoint terms

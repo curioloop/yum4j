@@ -40,7 +40,7 @@ public class DoubleExponentialIntegral implements Integral<Quadrature, DEPool> {
     private DoubleBinaryOperator complementAwareFunction;
     private double lower = Double.NaN;
     private double upper = Double.NaN;
-    private double tolerance = Double.NaN;
+    private double tolerance = DoubleExponentialCore.DEFAULT_TOLERANCE;
     private Integer maxRefinements;
     private double minComplement = Double.NaN;
     private transient DEPool workspace;
@@ -117,9 +117,6 @@ public class DoubleExponentialIntegral implements Integral<Quadrature, DEPool> {
             workspace = this.workspace;
         }
 
-        double effectiveTolerance = Double.isNaN(tolerance)
-                ? DoubleExponentialCore.DEFAULT_TOLERANCE
-                : tolerance;
         int effectiveMaxRefinements = maxRefinements != null
                 ? maxRefinements
                 : defaultMaxRefinements(opts);
@@ -129,7 +126,7 @@ public class DoubleExponentialIntegral implements Integral<Quadrature, DEPool> {
 
         Quadrature result = switch (opts) {
             case TANH_SINH -> integrateTanhSinh(
-                effectiveTolerance,
+                tolerance,
                 effectiveMaxRefinements,
                 effectiveMinComplement,
                 workspace
@@ -139,7 +136,7 @@ public class DoubleExponentialIntegral implements Integral<Quadrature, DEPool> {
                     requireUnaryFunction(),
                     lower,
                     upper,
-                    effectiveTolerance,
+                    tolerance,
                     effectiveMaxRefinements,
                     workspace
                 );
@@ -148,7 +145,7 @@ public class DoubleExponentialIntegral implements Integral<Quadrature, DEPool> {
                 validateWholeLineBounds();
                 yield DoubleExponentialCore.sinhSinh(
                     requireUnaryFunction(),
-                    effectiveTolerance,
+                    tolerance,
                     effectiveMaxRefinements,
                     workspace
                 );

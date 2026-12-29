@@ -8,7 +8,7 @@ package com.curioloop.yum4j.quad.adapt;
  *
  * <ul>
  *   <li>{@link #GK15} — 15-point Gauss-Kronrod rule (default).
- *       Exact for polynomials of degree ≤ 29. Embeds a 7-point Gauss rule
+ *       Exact for polynomials of degree ≤ 23. Embeds a 7-point Gauss rule
  *       for error estimation. 15 function evaluations per interval.</li>
  *   <li>{@link #GAUSS_LOBATTO} — 4-point Gauss-Lobatto rule with endpoint reuse.
  *       Exact for polynomials of degree ≤ 5. Endpoints are fixed at the interval

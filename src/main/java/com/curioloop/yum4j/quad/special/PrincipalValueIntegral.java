@@ -105,16 +105,37 @@ public class PrincipalValueIntegral implements Integral<Quadrature, AdaptivePool
 
         Quadrature regularized = AdaptiveIntegral.integrate(
                 x -> (function.applyAsDouble(x) - valueAtPole) / (x - pole),
-                min, max, new double[]{pole}, absTol, relTol, maxSubdivisions, maxEvaluations, pool);
+                min, max, new double[]{pole}, absTol, relTol, maxSubdivisions, maxEvaluations - 1, pool);
 
-        double logContribution = valueAtPole * (Math.log(max - pole) - Math.log(pole - min));
-        if (!Double.isFinite(logContribution)) {
+        double logContribution = valueAtPole * logDistanceRatio();
+        double value = regularized.value() + logContribution;
+        if (!Double.isFinite(logContribution) || (regularized.status().converged() && !Double.isFinite(value))) {
             return new Quadrature(Double.NaN, Double.NaN,
                 Quadrature.Status.ABNORMAL_TERMINATION,
                 regularized.iterations(), regularized.evaluations() + 1);
         }
-        return new Quadrature(regularized.value() + logContribution,
-                regularized.estimatedError(), regularized.status(),
+        Quadrature.Status status = regularized.status();
+        if (status.converged() && regularized.estimatedError() > Math.max(absTol, relTol * Math.abs(value)))
+            status = Quadrature.Status.ROUND_OFF_DETECTED;
+        return new Quadrature(value, regularized.estimatedError(), status,
                 regularized.iterations(), regularized.evaluations() + 1);
+    }
+
+    private double logDistanceRatio() {
+        double right = max - pole;
+        double left = pole - min;
+        if (right < 0.5 * left || left < 0.5 * right) {
+            return Math.log(right / left);
+        }
+        // For nearly symmetric intervals even the two rounded distances can
+        // coincide. Recover their subtraction residuals before taking log1p.
+        double delta = (right - left)
+                + (differenceResidual(max, pole, right) - differenceResidual(pole, min, left));
+        return Math.log1p(delta / left);
+    }
+
+    private static double differenceResidual(double a, double b, double difference) {
+        double recoveredB = a - difference;
+        return (a - (difference + recoveredB)) + (recoveredB - b);
     }
 }

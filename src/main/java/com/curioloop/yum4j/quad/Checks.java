@@ -32,6 +32,16 @@ public final class Checks {
 
     private Checks() {}
 
+    public static double midpoint(double a, double b) {
+        double sum = a + b;
+        return Double.isFinite(sum) ? 0.5 * sum : 0.5 * a + 0.5 * b;
+    }
+
+    public static double halfWidth(double a, double b) {
+        double width = b - a;
+        return Double.isFinite(width) ? 0.5 * width : 0.5 * b - 0.5 * a;
+    }
+
     /** Throws if {@code f} is null. */
     public static void validateFunction(DoubleUnaryOperator f) {
         Objects.requireNonNull(f, "function must not be null");
@@ -54,8 +64,10 @@ public final class Checks {
         }
     }
 
-    /** Throws if either tolerance is negative, or both are zero. */
+    /** Throws if either tolerance is non-finite or negative, or both are zero. */
     public static void validateTolerances(double absTol, double relTol) {
+        if (!Double.isFinite(absTol) || !Double.isFinite(relTol))
+            throw new IllegalArgumentException("tolerances must be finite");
         if (absTol < 0.0) {
             throw new IllegalArgumentException("absTol must be >= 0");
         }
@@ -149,7 +161,6 @@ public final class Checks {
 
         double[] sorted = Arrays.copyOf(points, points.length);
         Arrays.sort(sorted);
-        double[] unique = new double[sorted.length];
         int size = 0;
         for (double point : sorted) {
             if (!Double.isFinite(point)) {
@@ -158,10 +169,10 @@ public final class Checks {
             if (!(point > min && point < max)) {
                 throw new IllegalArgumentException("breakpoints must lie strictly inside (min, max)");
             }
-            if (size == 0 || point > unique[size - 1]) {
-                unique[size++] = point;
+            if (size == 0 || point > sorted[size - 1]) {
+                sorted[size++] = point;
             }
         }
-        return Arrays.copyOf(unique, size);
+        return size == sorted.length ? sorted : Arrays.copyOf(sorted, size);
     }
 }

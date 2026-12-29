@@ -177,6 +177,9 @@ public class BDFCore extends ImplicitCore<BDFPool> {
         // safety is recomputed after Newton iteration based on n_iter
 
         boolean stepAccepted = false;
+        // A numerical Jacobian from a previous step can go stale even if
+        // Newton converged quickly there. Retry once per step at the predictor.
+        boolean numericalRefreshed = false;
 
         while (!stepAccepted) {
             if (hAbs < minStep) {
@@ -224,10 +227,6 @@ public class BDFCore extends ImplicitCore<BDFPool> {
             // Newton iteration (up to two rounds: first with old Jacobian, then with new Jacobian)
             boolean converged = false;
             int nIter = 0;
-            // Align with scipy: current_jac = self.jac is None
-            // When using numerical diff (ode==null), the Jacobian is always considered current
-            // because we just computed it; no need to recompute on Newton failure.
-            boolean currentJac = (ode == null) || jacCurrent;
 
             while (!converged) {
                 // Build LU factorization (if needed)
@@ -242,13 +241,12 @@ public class BDFCore extends ImplicitCore<BDFPool> {
                 nIter     = bdfIter;
 
                 if (!converged) {
-                    if (currentJac) {
+                    if (ode == null ? numericalRefreshed : jacCurrent) {
                         break;  // still not converged with latest Jacobian, give up
                     }
                     // Recompute Jacobian and retry
                     computeJacobian(tNew, yPredict);
-                    currentJac = true;
-                    luValid = false;
+                    numericalRefreshed = true;
                 }
             }
 
@@ -294,8 +292,7 @@ public class BDFCore extends ImplicitCore<BDFPool> {
             // Step accepted
             stepAccepted = true;
 
-            // Jacobian reuse strategy: reuse when nIter <= 2
-            jacCurrent = (nIter <= 2);
+            jacCurrent = nIter <= 2;
             if (!jacCurrent) {
                 luValid = false;
             }

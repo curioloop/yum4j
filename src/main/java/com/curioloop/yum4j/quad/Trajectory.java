@@ -62,8 +62,8 @@ public value record Trajectory(
         /** A terminal event occurred before the end of the interval. */
         EVENT(1, "A terminal event occurred before the end of the interval", null),
 
-        /** Integration step failed: step size became too small. */
-        FAILED(-1, "Integration step failed: step size became too small",
+        /** Integration step failed due to a tiny step or a non-finite numerical result. */
+        FAILED(-1, "Integration step failed: step size too small or non-finite result",
                "Consider relaxing tolerances or checking for stiff behaviour");
 
         private final int    code;

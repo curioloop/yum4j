@@ -67,24 +67,23 @@ public class FixedIntegral implements Integral<Double, GaussPool> {
         Checks.validateFunction(function);
         Checks.validateFiniteInterval(min, max);
         requirePoints();
-        if (workspace == null) {
-            if (this.workspace == null) this.workspace = new GaussPool();
-            workspace = this.workspace;
+        double[] arena = workspace == null ? GaussTables.lookup(points, GaussRule.legendre()) : null;
+        if (arena == null) {
+            if (workspace == null) {
+                if (this.workspace == null) this.workspace = new GaussPool();
+                workspace = this.workspace;
+            }
+            arena = workspace.ensure(points, GaussRule.legendre()).arena();
         }
-        GaussPool pool = workspace.ensure(points, GaussRule.legendre());
 
-        double center = 0.5 * (min + max);
-        double halfWidth = 0.5 * (max - min);
-
-        double[] arena = pool.arena();
-        int nodeOffset = pool.nodesOffset();
-        int weightOffset = pool.weightsOffset();
+        double center = Checks.midpoint(min, max);
+        double halfWidth = Checks.halfWidth(min, max);
 
         double sum = 0.0;
         double compensation = 0.0;
         for (int i = points - 1; i >= 0; --i) {
-            double mappedNode = center + halfWidth * arena[nodeOffset + i];
-            double term = arena[weightOffset + i] * function.applyAsDouble(mappedNode);
+            double mappedNode = center + halfWidth * arena[i];
+            double term = arena[points + i] * function.applyAsDouble(mappedNode);
             double adjusted = term - compensation;
             double updated = sum + adjusted;
             compensation = (updated - sum) - adjusted;

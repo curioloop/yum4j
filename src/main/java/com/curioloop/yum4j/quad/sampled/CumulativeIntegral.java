@@ -6,6 +6,9 @@ import java.util.Objects;
 
 import com.curioloop.yum4j.quad.Integral;
 
+import static com.curioloop.yum4j.quad.sampled.SampledIntegral.simpsonHalf;
+import static com.curioloop.yum4j.quad.sampled.SampledIntegral.simpsonPanel;
+
 /**
  * Builder for computing the cumulative integral of one-dimensional sampled data,
  * returning a {@code double[]} where element {@code i} is the integral from the
@@ -19,7 +22,7 @@ import com.curioloop.yum4j.quad.Integral;
  * <p>Available rules (see {@link SampledRule}):</p>
  * <ul>
  *   <li>TRAPEZOIDAL — cumulative composite trapezoidal rule</li>
- *   <li>SIMPSON     — cumulative composite Simpson's rule with corrected first panel</li>
+ *   <li>SIMPSON     — paired Simpson panels with a backward correction for an unpaired tail</li>
  * </ul>
  * <p>ROMBERG is not supported for cumulative integration.</p>
  */
@@ -34,9 +37,7 @@ public class CumulativeIntegral implements Integral<double[], Void> {
 
     /** Sets equally spaced sample values with spacing {@code dx = 1}. */
     public CumulativeIntegral samples(double[] y) {
-        this.y = y;
-        this.x = null;
-        return this;
+        return samples(y, 1.0);
     }
 
     /** Sets equally spaced sample values with the given spacing. */
@@ -103,9 +104,12 @@ public class CumulativeIntegral implements Integral<double[], Void> {
         int n = y.length;
         double[] out = new double[n];
         if (n == 2) { out[1] = 0.5 * dx * (y[0] + y[1]); return out; }
-        out[1] = dx * (5.0*y[0] + 8.0*y[1] - y[2]) / 12.0;
-        for (int i = 2; i < n; i++)
-            out[i] = out[i-1] + dx * (-y[i-2] + 8.0*y[i-1] + 5.0*y[i]) / 12.0;
+        for (int i = 1; i < n - 1; i += 2) {
+            out[i] = out[i-1] + dx * (5*y[i-1] + 8*y[i] - y[i+1]) / 12;
+            out[i+1] = out[i-1] + dx / 3 * (y[i-1] + 4*y[i] + y[i+1]);
+        }
+        if ((n & 1) == 0)
+            out[n-1] = out[n-2] + dx * (-y[n-3] + 8*y[n-2] + 5*y[n-1]) / 12;
         return out;
     }
 
@@ -114,26 +118,14 @@ public class CumulativeIntegral implements Integral<double[], Void> {
         int n = x.length;
         double[] out = new double[n];
         if (n == 2) { out[1] = 0.5 * (x[1]-x[0]) * (y[0]+y[1]); return out; }
-        out[1] = simpsonLower(x[0], x[1], x[2], y[0], y[1], y[2]);
-        for (int i = 2; i < n; i++)
-            out[i] = out[i-1] + simpsonUpper(x[i-2], x[i-1], x[i], y[i-2], y[i-1], y[i]);
+        for (int i = 1; i < n - 1; i += 2) {
+            double h0 = x[i] - x[i-1], h1 = x[i+1] - x[i];
+            out[i] = out[i-1] + simpsonHalf(h0, h1, y[i-1], y[i], y[i+1]);
+            out[i+1] = out[i-1] + simpsonPanel(h0, h1, y[i-1], y[i], y[i+1]);
+        }
+        if ((n & 1) == 0)
+            out[n-1] = out[n-2] + simpsonHalf(x[n-1]-x[n-2], x[n-2]-x[n-3], y[n-1], y[n-2], y[n-3]);
         return out;
-    }
-
-    private static double simpsonLower(double x0, double x1, double x2,
-                                       double y0, double y1, double y2) {
-        double h0 = x1-x0, h1 = x2-x1, hph = h0+h1;
-        return ((2*h0*h0 + 3*h0*h1) / (6*hph)) * y0
-             + (h0*(h0 + 3*h1) / (6*h1)) * y1
-             + (-(h0*h0*h0) / (6*h1*hph)) * y2;
-    }
-
-    private static double simpsonUpper(double x0, double x1, double x2,
-                                       double y0, double y1, double y2) {
-        double h0 = x1-x0, h1 = x2-x1, hph = h0+h1;
-        return (-(h1*h1*h1) / (6*h0*hph)) * y0
-             + ((h1*h1 + 3*h0*h1) / (6*h0)) * y1
-             + ((2*h1*h1 + 3*h0*h1) / (6*hph)) * y2;
     }
 
     // -----------------------------------------------------------------------
@@ -146,13 +138,15 @@ public class CumulativeIntegral implements Integral<double[], Void> {
     }
 
     private void validateDx() {
-        if (!(dx > 0.0)) throw new IllegalArgumentException("dx must be > 0");
+        if (!(dx > 0.0) || !Double.isFinite(dx)) throw new IllegalArgumentException("dx must be > 0 and finite");
     }
 
     private void validateCoordinates(int min, String method) {
         if (x == null || y == null) throw new IllegalStateException("samples not set; call .samples(x, y) before .integrate()");
         if (x.length != y.length) throw new IllegalArgumentException("x and y must have the same length");
         if (x.length < min) throw new IllegalArgumentException(method + " requires at least " + min + " samples");
+        if (!Double.isFinite(x[0]) || !Double.isFinite(x[x.length-1]))
+            throw new IllegalArgumentException("x must be finite");
         for (int i = 1; i < x.length; i++)
             if (!(x[i] > x[i-1])) throw new IllegalArgumentException("x must be strictly increasing");
     }

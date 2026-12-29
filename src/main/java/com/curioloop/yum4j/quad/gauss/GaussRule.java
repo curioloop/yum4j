@@ -69,7 +69,7 @@ public interface GaussRule {
      * with {@code OnlyFirstRowEigenVector}).  Each Givens rotation updates two scalars
      * instead of n values, reducing per-iteration cost from O(n) to O(1).
      * Temporary storage is O(n): {@code diag} and {@code sub} reuse the pool arena;
-     * only {@code ev0[n]} (first eigenvector row) is separately allocated.</p>
+     * the pool also reuses {@code ev0[n]} (first eigenvector row).</p>
      *
      * <p>After convergence, eigenvalues are sorted in descending order and each
      * eigenvector component is normalised to be non-negative, matching QuantLib
@@ -100,8 +100,7 @@ public interface GaussRule {
 
         // Step 2: initialise ev0 as the first row of the n×n identity matrix.
         // ev0[j] tracks Q[0][j] — the first component of each accumulated Givens rotation.
-        double[] ev0 = new double[n];
-        ev0[0] = 1.0;
+        double[] ev0 = workspace.firstRow();
 
         // Step 3: Wilkinson-shift QL iteration.
         // Outer loop deflates one eigenvalue per pass (k counts down from n-1 to 1).

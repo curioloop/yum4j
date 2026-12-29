@@ -7,6 +7,7 @@ import com.curioloop.yum4j.quad.de.DEPool;
 import com.curioloop.yum4j.quad.de.DoubleExponentialIntegral;
 import com.curioloop.yum4j.quad.de.DEOpts;
 import com.curioloop.yum4j.quad.sampled.SampledRule;
+import com.curioloop.yum4j.quad.sampled.FilonOpts;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,6 +17,90 @@ import static org.assertj.core.data.Offset.offset;
 class IntegratorTest {
 
     private static final double EPS = 1e-12;
+
+    @Test
+    void rombergVisitsEachNodeOnceAndMatchesSamples() {
+        double[] y = new double[257];
+        boolean[] seen = new boolean[y.length];
+        for (int i = 0; i < y.length; i++) y[i] = Math.exp(i / 256.0);
+        var p = Integrator.sampled(SampledRule.ROMBERG);
+        double expected = p.samples(y, 1.0 / 256).integrate();
+        double actual = p.function(x -> {
+            int i = (int) (x * 256);
+            assertThat(seen[i]).isFalse();
+            seen[i] = true;
+            return Math.exp(x);
+        }, y.length, 0, 1).integrate();
+        assertThat(seen).doesNotContain(false);
+        assertThat(actual).isEqualTo(expected);
+        assertThat(actual).isCloseTo(Math.expm1(1), offset(EPS));
+    }
+
+    @Test
+    void nonFiniteSpacingAndExplicitNaNToleranceAreRejected() {
+        double[] y = {1, 2, 3};
+        assertThatThrownBy(() -> Integrator.sampled(SampledRule.SIMPSON)
+                .samples(y, Double.POSITIVE_INFINITY).integrate()).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Integrator.cumulative(SampledRule.TRAPEZOIDAL)
+                .samples(new double[]{Double.NEGATIVE_INFINITY, 0, 1}, y).integrate())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Integrator.doubleExponential(DEOpts.TANH_SINH)
+                .bounds(0, 1).function(x -> x).tolerance(Double.NaN).integrate())
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void samplesReplacePreviousFunctionAndSpacing() {
+        double[] y = {1, 1, 1};
+        var p = Integrator.sampled(SampledRule.SIMPSON).function(x -> 7, 3, 0, 1);
+        assertThat(p.samples(y, 10).integrate()).isEqualTo(20);
+        assertThat(p.samples(y).integrate()).isEqualTo(2);
+        assertThat(Integrator.cumulative(SampledRule.SIMPSON).samples(y, 10).samples(y).integrate())
+                .containsExactly(0, 1, 2);
+    }
+
+    @Test
+    void rombergUsesOnlyUniformCoordinates() {
+        var p = Integrator.sampled(SampledRule.ROMBERG);
+        double[] y = {0, 4, 16};
+        assertThat(p.samples(new double[]{0, 2, 4}, y).integrate()).isCloseTo(64.0 / 3, offset(EPS));
+        assertThatThrownBy(() -> p.samples(new double[]{0, 1, 4}, y).integrate())
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void cumulativeSimpsonUsesPairsAndCorrectsAnUnpairedTail() {
+        double[] y = {0, 1, 8, 27, 64, 125};
+        double[] x = {0, 1, 2, 3, 4, 5};
+        var p = Integrator.cumulative(SampledRule.SIMPSON);
+        for (double[] result : new double[][]{p.samples(y).integrate(), p.samples(x, y).integrate()}) {
+            assertThat(result[3]).isCloseTo(20.0, offset(EPS));
+            assertThat(result[4]).isCloseTo(64.0, offset(EPS));
+            assertThat(result[5]).isCloseTo(156.5, offset(EPS));
+        }
+    }
+
+    @Test
+    void simpsonIsInvariantUnderCoordinateScaling() {
+        for (double h : new double[]{1e-120, 1e120}) {
+            double[] x = {0, h, 3*h, 4*h}, y = {0, 1, 9, 16};
+            double[] values = Integrator.cumulative(SampledRule.SIMPSON).samples(x, y).integrate();
+            assertThat(values[1] / h).isCloseTo(1.0 / 3, offset(EPS));
+            assertThat(values[3] / h).isCloseTo(64.0 / 3, offset(EPS));
+            assertThat(Integrator.sampled(SampledRule.SIMPSON).samples(x, y).integrate() / h)
+                    .isCloseTo(64.0 / 3, offset(EPS));
+        }
+    }
+
+    @Test
+    void filonHandlesSmallPhaseIncrements() {
+        for (double w : new double[]{1e-8, 1e-4, 1, 15.99, 16.01}) {
+            var p = Integrator.filon(FilonOpts.COS).function(x -> 1).bounds(0, 1).frequency(w).intervals(64);
+            assertThat(p.integrate()).isCloseTo(Math.sin(w) / w, offset(1e-14));
+            double s = Math.sin(w / 2);
+            assertThat(p.opts(FilonOpts.SIN).integrate()).isCloseTo(2*s*s / w, offset(1e-14 * Math.min(w, 1)));
+        }
+    }
 
     @Test
     void cumulativeTrapezoidalAccumulatesEquallySpacedSamples() {

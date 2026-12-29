@@ -10,8 +10,36 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DoubleExponentialCoreTest {
+
+    @Test
+    void reusedPoolReleasesFailedCallbackBeforeChangingMode() {
+        DEPool pool = new DEPool();
+        assertThrows(IllegalStateException.class, () -> DoubleExponentialCore.tanhSinh(
+            (x, c) -> { throw new IllegalStateException(); }, 0, 1, 1e-10, 10, 4 * Double.MIN_VALUE, pool));
+        assertEquals(6, DoubleExponentialCore.tanhSinh(x -> x, 2, 4, 1e-10, 10, 4 * Double.MIN_VALUE, pool)
+            .value(), 1e-12);
+    }
+
+    @Test
+    void logarithmicTransformTracksBuilderChangesAndCountsPerSolve() {
+        DEPool pool = new DEPool();
+        int[] calls = {0};
+        var p = new EndpointSingularIntegral(EndpointOpts.LOG_LEFT)
+            .bounds(0, 1).function(x -> { calls[0]++; return x; });
+        for (int i = 0; i < 2; i++) {
+            calls[0] = 0;
+            Quadrature q = p.integrateLogarithmic(pool);
+            assertEquals(-.25, q.value(), 1e-12);
+            assertEquals(calls[0], q.evaluations());
+        }
+        assertEquals(-.75, p.opts(EndpointOpts.LOG_RIGHT).integrateLogarithmic(pool).value(), 1e-12);
+        assertEquals(-1, p.function(x -> 1).integrateLogarithmic(pool).value(), 1e-12);
+        assertEquals(2 * (Math.log(2) - 1), p.bounds(2, 4).integrateLogarithmic(pool).value(), 1e-12);
+        assertEquals(2 * Math.log(2) - 1, p.exponents(0, 1).integrateLogarithmic(pool).value(), 1e-12);
+    }
 
     @Test
     void tanhSinhIntegratesSmoothPolynomial() {
@@ -62,7 +90,7 @@ class DoubleExponentialCoreTest {
     @Test
     void tanhSinhSupportsComplementAwareIntegrands() {
         double value = DoubleExponentialCore.tanhSinh(
-            (x, complement) -> 1.0 / Math.sqrt(Math.abs(complement)),
+            (x, complement) -> 1.0 / Math.sqrt(complement),
             0.0,
             1.0,
             1.0e-10,
@@ -70,6 +98,30 @@ class DoubleExponentialCoreTest {
             4.0 * Double.MIN_VALUE
         ).value();
         assertEquals(2.0 * Math.sqrt(2.0), value, 1.0e-8);
+    }
+
+    @Test
+    void tanhSinhAppliesCustomComplementWithoutChangingCachedRows() {
+        DEPool pool = new DEPool();
+        Quadrature first = DoubleExponentialCore.tanhSinh(x -> 1.0, 0.0, 1.0, 1.0e-10, 10, 1.0e-15, pool);
+        assertEquals(1.0, first.value(), 1.0e-10);
+        DETable cached = pool.refine;
+
+        Quadrature pruned = DoubleExponentialCore.tanhSinh(x -> 1.0, 0.0, 1.0, 1.0e-10, 10, 1.0e-4, pool);
+        assertEquals(1.0 - 1.0e-4, pruned.value(), 2.0e-6);
+        assertSame(cached, pool.refine);
+        assertEquals(first.value(),
+            DoubleExponentialCore.tanhSinh(x -> 1.0, 0.0, 1.0, 1.0e-10, 10, 1.0e-15, pool).value());
+    }
+
+    @Test
+    void tanhSinhPreservesMidpointWhenCoarsePairsArePruned() {
+        Quadrature result = DoubleExponentialCore.tanhSinh((x, c) -> {
+            assertTrue(c >= 1.0);
+            assertEquals(Math.min(x - 2.0, 6.0 - x), c, 1.0e-15);
+            return 1.0;
+        }, 2.0, 6.0, 1.0e-10, 10, 0.5);
+        assertEquals(2.0, result.value(), 0.005);
     }
 
     @Test
@@ -106,6 +158,16 @@ class DoubleExponentialCoreTest {
             9
         ).value();
         assertEquals(1.0, value, 1.0e-10);
+    }
+
+    @Test
+    void expSinhRetainsSeparatedPeaksAcrossANegligibleCoarseNode() {
+        Quadrature result = DoubleExponentialCore.expSinh(x -> {
+            double t = x / 1.0e6;
+            return Math.exp(-x) + t * t * t * t * Math.exp(-t) / 24.0e6;
+        }, 0.0, Double.POSITIVE_INFINITY, 1.0e-10, 9);
+        assertEquals(2.0, result.value(), 1.0e-10);
+        assertEquals(Quadrature.Status.CONVERGED, result.status());
     }
 
     @Test
