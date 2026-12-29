@@ -49,13 +49,13 @@ public value record BernoulliDistribution(double successProbability) implements 
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         return probability <= 1.0 - successProbability ? 0.0 : 1.0;
     }
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         // S(0) = p and S(1) = 0. Equality selects the smaller outcome.
         return probability >= successProbability ? 0.0 : 1.0;
     }
@@ -122,6 +122,7 @@ public value record BernoulliDistribution(double successProbability) implements 
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n, double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             final double logP = successProbability == 0.0 ? Double.NEGATIVE_INFINITY : Math.log(successProbability);
             final double logQ = successProbability == 1.0 ? Double.NEGATIVE_INFINITY : Math.log1p(-successProbability);
             for (int i = 0; i < n; i++) {
@@ -148,12 +149,6 @@ public value record BernoulliDistribution(double successProbability) implements 
         final double p = successProbability;
         for (int i = 0; i < n; i++) {
             out[off + i * stride] = g.nextDouble() < p ? 1.0 : 0.0;
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

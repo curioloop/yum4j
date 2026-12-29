@@ -86,7 +86,7 @@ public value record BetaDistribution(double alpha, double beta) implements Conti
     }
 
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return 0.0;
         }
@@ -97,7 +97,7 @@ public value record BetaDistribution(double alpha, double beta) implements Conti
     }
 
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 1.0) {
             return 0.0;
         }
@@ -164,6 +164,7 @@ public value record BetaDistribution(double alpha, double beta) implements Conti
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n,
                             double[] out, int outOff) {
         if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
         if (metric == Metric.CDF) {
             Beta.ibeta(alpha, beta, x, xOff, xStride, n, out, outOff);
         } else if (metric == Metric.CCDF) {
@@ -274,12 +275,6 @@ public value record BetaDistribution(double alpha, double beta) implements Conti
     private static void validateX(double x) {
         if (Double.isNaN(x) || x < 0.0 || x > 1.0) {
             throw new IllegalArgumentException("x must be in [0, 1]: " + x);
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

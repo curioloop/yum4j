@@ -89,7 +89,7 @@ public value record TriangularDistribution(double lower, double mode, double upp
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return lower;
         }
@@ -108,7 +108,7 @@ public value record TriangularDistribution(double lower, double mode, double upp
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return upper;
         }
@@ -160,12 +160,6 @@ public value record TriangularDistribution(double lower, double mode, double upp
     private static void validateFiniteX(double x) {
         if (!Double.isFinite(x)) {
             throw new IllegalArgumentException("x must be finite: " + x);
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

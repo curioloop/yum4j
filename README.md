@@ -620,11 +620,37 @@ internal arrays without copying. Treat constructor arrays and returned arrays
 as read-only. Weights are normalised out of place only when their sum differs
 from one. Copy explicitly before modifying an array.
 
+`batch(metric, x, out)` evaluates a whole array and supports `x == out`.
+The strided overload reads forward, backward or with zero stride (broadcast)
+and writes consecutive results. Do not overwrite unread inputs. An invalid
+layout fails before any write; a scalar domain error leaves the completed
+prefix in place. Use `LOG_CDF`, `LOG_CCDF` and `QUANTILE_UPPER_TAIL` for
+tail queries. Unbounded count distributions throw `ArithmeticException`
+at lower-tail probability one or upper-tail probability zero.
+
+Statistical test results expose their arrays directly. Treat them as read-only;
+copy before editing. Result buffers are separate from internal critical-value
+tables and reusable workspaces.
+
 ### Correlation and autocovariance
+
+Pearson, Spearman and Kendall return `Correlation` for two series and
+`Correlation.Matrix` for a row-major data matrix. Use `statistic()` and
+`pValue()` for scalar results, or `statistic(row, column)` and
+`pValue(row, column)` for individual matrix entries.
 
 For repeated Spearman and Kendall tests, pass a `Correlation.Scratch` as the
 last argument to the full overloads. Use one per thread. It reuses primitive
 sorting, ranking and missing-value buffers without retaining the input arrays.
+For rolling Pearson, Spearman or Kendall tests on aligned series, use the
+window overload instead of copying each slice:
+
+```java
+var scratch = new Correlation.Scratch();
+for (int start = 0; start <= x.length - width; start++) {
+    rho[start] = Correlation.spearman(x, y, start, width, scratch).statistic();
+}
+```
 
 Omit the FFT flag to select direct or FFT computation based on the input and
 requested output sizes. For repeated FFT calls, reuse a workspace per thread.

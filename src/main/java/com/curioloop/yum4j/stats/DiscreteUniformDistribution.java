@@ -119,6 +119,7 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
                             double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             final long low = lo;
             final long high = hi;
             final double logDensity = -Math.log(count(high - low));

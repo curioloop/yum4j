@@ -67,7 +67,7 @@ public value record GammaDistribution(double shape, double scale) implements Con
     }
 
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return 0.0;
         }
@@ -78,7 +78,7 @@ public value record GammaDistribution(double shape, double scale) implements Con
     }
 
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 1.0) {
             return 0.0;
         }
@@ -146,6 +146,7 @@ public value record GammaDistribution(double shape, double scale) implements Con
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n,
                             double[] out, int outOff) {
         if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
         if (metric == Metric.PDF) {
             Gamma.gammaPDerivative(shape, scale, x, xOff, xStride, n, out, outOff);
         } else if (metric == Metric.CDF) {
@@ -220,12 +221,6 @@ public value record GammaDistribution(double shape, double scale) implements Con
     private static void validateX(double x) {
         if (Double.isNaN(x) || x < 0.0) {
             throw new IllegalArgumentException("x must be in [0, +infinity): " + x);
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 

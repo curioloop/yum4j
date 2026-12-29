@@ -75,30 +75,62 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
      */
     @Override
     public double logPdf(double x) {
-        return logMixture(x, true);
+        return logMixture(x, true, null, null);
     }
 
     @Override
     public double logCcdf(double x) {
         double p = cdf(x);
-        return p < 0.5 ? Math.log1p(-p) : logMixture(x, false);
+        return p < 0.5 ? Math.log1p(-p) : logMixture(x, false, null, null);
     }
 
-    private double logMixture(double x, boolean density) {
+    @Override
+    public void batch(Metric metric, double[] x, int xOff, int xStride, int n, double[] out, int outOff) {
+        if (metric != Metric.LOG_PDF && metric != Metric.LOG_CCDF) {
+            ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);
+            return;
+        }
+        if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
+        boolean density = metric == Metric.LOG_PDF;
+        double[] weights = null;
+        double[] terms = null;
+        for (int i = 0; i < n; i++) {
+            double t = x[xOff + i * xStride];
+            if (!density) {
+                double p = cdf(t);
+                if (p < 0.5) {
+                    out[outOff + i] = Math.log1p(-p);
+                    continue;
+                }
+            }
+            if (weights == null) {
+                weights = new double[rates.length];
+                terms = new double[rates.length];
+                for (int j = 0; j < rates.length; j++) weights[j] = logWeight(j, density);
+            }
+            out[outOff + i] = logMixture(t, density, weights, terms);
+        }
+    }
+
+    private double logWeight(int i, boolean density) {
+        return probabilities[i] > 0.0
+            ? Math.log(probabilities[i]) + (density ? Math.log(rates[i]) : 0.0)
+            : Double.NEGATIVE_INFINITY;
+    }
+
+    private double logMixture(double x, boolean density, double[] weights, double[] terms) {
         validateX(x);
         if (x == Double.POSITIVE_INFINITY) {
             return Double.NEGATIVE_INFINITY;
         }
         int k = rates.length;
-        // Only the density includes a factor of the rate in each term.
+        if (terms == null) terms = new double[k];
         double max = Double.NEGATIVE_INFINITY;
-        double[] terms = new double[k];
         for (int i = 0; i < k; i++) {
-            double logWeight = probabilities[i] > 0.0
-                ? Math.log(probabilities[i]) + (density ? Math.log(rates[i]) : 0.0) - rates[i] * x
-                : Double.NEGATIVE_INFINITY;
-            terms[i] = logWeight;
-            if (logWeight > max) max = logWeight;
+            double term = (weights == null ? logWeight(i, density) : weights[i]) - rates[i] * x;
+            terms[i] = term;
+            if (term > max) max = term;
         }
         if (max == Double.NEGATIVE_INFINITY) {
             return Double.NEGATIVE_INFINITY;
@@ -138,7 +170,7 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return 0.0;
         }
@@ -153,7 +185,7 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 1.0) {
             return 0.0;
         }
@@ -295,12 +327,6 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
     private static void validateX(double x) {
         if (Double.isNaN(x) || x < 0.0) {
             throw new IllegalArgumentException("x must be in [0, +infinity): " + x);
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

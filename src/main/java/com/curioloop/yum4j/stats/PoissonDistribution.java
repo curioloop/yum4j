@@ -84,24 +84,12 @@ public value record PoissonDistribution(double lambda, double logLambda) impleme
     }
 
     public double quantile(double probability) {
-        validateProbability(probability);
-        if (probability == 0.0) {
-            return 0.0;
-        }
-        if (probability == 1.0) {
-            throw quantileOverflow("quantile", probability);
-        }
+        if (StatisticsQuantileSupport.atCountOrigin(probability, false, "PoissonDistribution")) return 0.0;
         return StatisticsQuantileSupport.discreteQuantile(this, probability);
     }
 
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
-        if (probability == 0.0) {
-            throw quantileOverflow("quantileUpperTail", probability);
-        }
-        if (probability == 1.0) {
-            return 0.0;
-        }
+        if (StatisticsQuantileSupport.atCountOrigin(probability, true, "PoissonDistribution")) return 0.0;
         return StatisticsQuantileSupport.discreteUpperTailQuantile(this, probability);
     }
 
@@ -157,16 +145,6 @@ public value record PoissonDistribution(double lambda, double logLambda) impleme
         }
     }
 
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
-    }
-
-    private static ArithmeticException quantileOverflow(String method, double probability) {
-        return new ArithmeticException("PoissonDistribution." + method + " overflow: probability=" + probability);
-    }
-
     @Override
     public double logPdf(double x) {
         if (Double.isNaN(x) || Double.isInfinite(x) || x < 0.0 || !isIntegralPoint(x)) {
@@ -180,6 +158,7 @@ public value record PoissonDistribution(double lambda, double logLambda) impleme
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n, double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             final double negLambda = -lambda;
             for (int i = 0; i < n; i++) {
                 double v = x[xOff + i * xStride];

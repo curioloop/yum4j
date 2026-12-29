@@ -99,7 +99,7 @@ public value record ExtremeValueDistribution(double location, double scale) impl
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.NEGATIVE_INFINITY;
         }
@@ -111,7 +111,7 @@ public value record ExtremeValueDistribution(double location, double scale) impl
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.POSITIVE_INFINITY;
         }
@@ -166,12 +166,6 @@ public value record ExtremeValueDistribution(double location, double scale) impl
     private static void validateX(double x) {
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

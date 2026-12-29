@@ -99,9 +99,20 @@ public final class Distributions {
         return Objects.requireNonNull(complement, "complement cannot be null");
     }
 
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
+    static void checkBatch(double[] x, int xOff, int xStride, int n, double[] out, int outOff) {
+        if (n < 0) throw new IllegalArgumentException("n must be non-negative: " + n);
+        Objects.checkFromIndexSize(outOff, n, out.length);
+        Objects.checkIndex(xOff, x.length);
+        Objects.checkIndex(xOff + (n - 1L) * xStride, x.length);
+    }
+
+    static void validateProbability(double probability) {
+        validateProbability(probability, "probability");
+    }
+
+    static void validateProbability(double probability, String name) {
+        if (!(probability >= 0.0 && probability <= 1.0)) {
+            throw new IllegalArgumentException(name + " must be in [0, 1]: " + probability);
         }
     }
 }

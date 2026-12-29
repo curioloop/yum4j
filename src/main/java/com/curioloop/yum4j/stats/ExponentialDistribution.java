@@ -74,7 +74,7 @@ public value record ExponentialDistribution(double lambda) implements Continuous
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return 0.0;
         }
@@ -86,7 +86,7 @@ public value record ExponentialDistribution(double lambda) implements Continuous
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 1.0) {
             return 0.0;
         }
@@ -138,12 +138,6 @@ public value record ExponentialDistribution(double lambda) implements Continuous
         }
     }
 
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
-    }
-
     private static ArithmeticException quantileOverflow(String method, double probability) {
         return new ArithmeticException("ExponentialDistribution." + method + " overflow: probability=" + probability);
     }
@@ -168,6 +162,7 @@ public value record ExponentialDistribution(double lambda) implements Continuous
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n,
                             double[] out, int outOff) {
         if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
         final double lam = lambda;
         switch (metric) {
             case LOG_PDF -> {

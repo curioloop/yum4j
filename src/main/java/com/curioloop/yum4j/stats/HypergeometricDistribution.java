@@ -107,13 +107,13 @@ public value record HypergeometricDistribution(long defective, long sampleCount,
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         return StatisticsQuantileSupport.discreteQuantile(this, probability);
     }
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         return StatisticsQuantileSupport.discreteUpperTailQuantile(this, probability);
     }
 
@@ -244,12 +244,6 @@ public value record HypergeometricDistribution(long defective, long sampleCount,
     private static void validateX(double x) {
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

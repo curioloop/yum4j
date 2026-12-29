@@ -5,6 +5,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -39,7 +40,7 @@ class CorrelationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("pearsonCases")
     void pearsonMatchesScipyReferenceCases(PearsonCase testCase) {
-        Correlation.Result actual = Correlation.pearson(testCase.left, testCase.right, testCase.alternative);
+        Correlation actual = Correlation.pearson(testCase.left, testCase.right, testCase.alternative);
         assertClose(testCase.expectedStatistic, actual.statistic(), testCase.statTolerance, testCase.name + " statistic");
         assertClose(testCase.expectedPValue, actual.pValue(), testCase.pTolerance, testCase.name + " pValue");
     }
@@ -47,14 +48,14 @@ class CorrelationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("wilkinsonScalePairs")
     void pearsonWilkinsonScalePairsRemainPerfectlyCorrelated(WilkinsonPair pair) {
-        Correlation.Result actual = Correlation.pearson(pair.left, pair.right);
+        Correlation actual = Correlation.pearson(pair.left, pair.right);
         assertEquals(1.0, actual.statistic(), 2e-14, pair.name);
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("spearmanCases")
     void spearmanMatchesScipyReferenceCases(SpearmanCase testCase) {
-        Correlation.Result actual = Correlation.spearman(testCase.left, testCase.right,
+        Correlation actual = Correlation.spearman(testCase.left, testCase.right,
                 testCase.alternative, testCase.missingPolicy);
         assertClose(testCase.expectedStatistic, actual.statistic(), testCase.statTolerance, testCase.name + " statistic");
         if (testCase.expectedPValue != null) {
@@ -65,14 +66,14 @@ class CorrelationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("wilkinsonScalePairs")
     void spearmanWilkinsonScalePairsRemainPerfectlyCorrelated(WilkinsonPair pair) {
-        Correlation.Result actual = Correlation.spearman(pair.left, pair.right);
+        Correlation actual = Correlation.spearman(pair.left, pair.right);
         assertEquals(1.0, actual.statistic(), 2e-14, pair.name);
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("kendallExactNoTieCases")
     void kendallNoTieExactCasesMatchScipyTables(KendallExactCase testCase) {
-        Correlation.Result actual = Correlation.kendall(testCase.left, testCase.right,
+        Correlation actual = Correlation.kendall(testCase.left, testCase.right,
                 testCase.variant, Correlation.KendallMethod.AUTO,
                 Correlation.Alternative.TWO_SIDED, MissingPolicy.RAISE);
         assertClose(testCase.expectedStatistic, actual.statistic(), 1e-11, testCase.name + " statistic");
@@ -82,7 +83,7 @@ class CorrelationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("kendallTieCases")
     void kendallTieAndVariantCasesMatchScipyTables(KendallCase testCase) {
-        Correlation.Result actual = Correlation.kendall(testCase.left, testCase.right,
+        Correlation actual = Correlation.kendall(testCase.left, testCase.right,
                 testCase.variant, testCase.method, testCase.alternative, testCase.missingPolicy);
         assertClose(testCase.expectedStatistic, actual.statistic(), testCase.statTolerance, testCase.name + " statistic");
         if (testCase.expectedPValue != null) {
@@ -93,7 +94,7 @@ class CorrelationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("kendallAlternativeCases")
     void kendallAlternativePValuesMatchScipySplitting(KendallCase testCase) {
-        Correlation.Result actual = Correlation.kendall(testCase.left, testCase.right,
+        Correlation actual = Correlation.kendall(testCase.left, testCase.right,
                 testCase.variant, testCase.method, testCase.alternative, testCase.missingPolicy);
         assertClose(testCase.expectedStatistic, actual.statistic(), testCase.statTolerance, testCase.name + " statistic");
         assertClose(testCase.expectedPValue, actual.pValue(), testCase.pTolerance, testCase.name + " pValue");
@@ -102,7 +103,7 @@ class CorrelationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("degenerateKendallCases")
     void kendallDegenerateInputsReturnNan(KendallCase testCase) {
-        Correlation.Result actual = Correlation.kendall(testCase.left, testCase.right,
+        Correlation actual = Correlation.kendall(testCase.left, testCase.right,
                 testCase.variant, testCase.method, testCase.alternative, testCase.missingPolicy);
         assertTrue(Double.isNaN(actual.statistic()), testCase.name + " statistic");
         assertTrue(Double.isNaN(actual.pValue()), testCase.name + " pValue");
@@ -111,7 +112,7 @@ class CorrelationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("matrixCases")
     void matrixOverloadsAreSymmetricAndMatchScalarPairwise(MatrixCase testCase) {
-        Correlation.MatrixResult actual = matrix(testCase.kind, testCase.data, testCase.observations,
+        Correlation.Matrix actual = matrix(testCase.kind, testCase.data, testCase.observations,
                 testCase.variables, Correlation.Alternative.TWO_SIDED, MissingPolicy.RAISE);
         for (int variable = 0; variable < testCase.variables; variable++) {
             assertEquals(1.0, actual.statistic(variable, variable), 0.0, testCase.name + " diag statistic");
@@ -119,7 +120,7 @@ class CorrelationTest {
         }
         for (int row = 0; row < testCase.variables; row++) {
             for (int column = row + 1; column < testCase.variables; column++) {
-                Correlation.Result expected = scalar(testCase.kind,
+                Correlation expected = scalar(testCase.kind,
                         column(testCase.data, testCase.observations, testCase.variables, row),
                         column(testCase.data, testCase.observations, testCase.variables, column));
                 assertClose(expected.statistic(), actual.statistic(row, column), 2e-14,
@@ -144,7 +145,7 @@ class CorrelationTest {
                 4.0, -4.0, 5.0,
                 5.0, -5.0, 4.0
         };
-        Correlation.MatrixResult actual = Correlation.spearman(data, 6, 3);
+        Correlation.Matrix actual = Correlation.spearman(data, 6, 3);
         double[] expectedStatistic = {
                 1.0, -1.0, 0.94285714,
                 -1.0, 1.0, -0.94285714,
@@ -174,9 +175,9 @@ class CorrelationTest {
     void pairwiseDropMissingUsesOnlyFinitePairs() {
         double[] left = {1.0, 2.0, Double.NaN, 4.0, 5.0};
         double[] right = {5.0, 4.0, 100.0, 2.0, 1.0};
-        Correlation.Result actual = Correlation.pearson(left, right,
+        Correlation actual = Correlation.pearson(left, right,
                 Correlation.Alternative.TWO_SIDED, MissingPolicy.DROP);
-        Correlation.Result expected = Correlation.pearson(
+        Correlation expected = Correlation.pearson(
                 new double[]{1.0, 2.0, 4.0, 5.0}, new double[]{5.0, 4.0, 2.0, 1.0});
         assertEquals(expected.statistic(), actual.statistic(), 0.0);
         assertEquals(expected.pValue(), actual.pValue(), 0.0);
@@ -186,13 +187,64 @@ class CorrelationTest {
     void kendallDropMissingMatchesCompressedInputsWhenNanIsInSecondArgument() {
         double[] left = {1.0, 2.0, 3.0, 4.0};
         double[] right = {Double.NaN, 2.4, 3.4, 3.4};
-        Correlation.Result actual = Correlation.kendall(left, right,
+        Correlation actual = Correlation.kendall(left, right,
                 Correlation.KendallVariant.B, Correlation.KendallMethod.AUTO,
                 Correlation.Alternative.TWO_SIDED, MissingPolicy.DROP);
-        Correlation.Result expected = Correlation.kendall(
+        Correlation expected = Correlation.kendall(
                 new double[]{2.0, 3.0, 4.0}, new double[]{2.4, 3.4, 3.4});
         assertEquals(expected.statistic(), actual.statistic(), 0.0);
         assertEquals(expected.pValue(), actual.pValue(), 0.0);
+    }
+
+    @Test
+    void rollingWindowsMatchSlicesAcrossTiesAndRepeatedScratchUse() {
+        double[] x = {Double.NaN, 2, 7, 1, 3, 4, 4, 1, 5, 6};
+        double[] y = {0, 1, 5, 2, 4, 3, 3, 3, 2, 1, Double.POSITIVE_INFINITY};
+        var scratch = new Correlation.Scratch();
+        for (int length : new int[]{5, 7, 2, 5}) {
+            for (int offset = 1; offset + length <= x.length; offset++) {
+                double[] left = Arrays.copyOfRange(x, offset, offset + length);
+                double[] right = Arrays.copyOfRange(y, offset, offset + length);
+                assertEquals(Correlation.pearson(left, right), Correlation.pearson(x, y, offset, length, scratch));
+                assertEquals(Correlation.spearman(left, right), Correlation.spearman(x, y, offset, length, scratch));
+                assertEquals(Correlation.kendall(left, right), Correlation.kendall(x, y, offset, length, scratch));
+            }
+        }
+    }
+
+    @Test
+    void rollingDropMatchesSlicesWithWindowSpecificPairCounts() {
+        double[] x = {1, 2, Double.NaN, 4, 4, 5, 7, 6, 1};
+        double[] y = {3, 1, 8, 5, 2, Double.NEGATIVE_INFINITY, 2, 4, 6};
+        var scratch = new Correlation.Scratch();
+        var alt = Correlation.Alternative.GREATER;
+        var variant = Correlation.KendallVariant.C;
+        var method = Correlation.KendallMethod.ASYMPTOTIC;
+        var drop = MissingPolicy.DROP;
+        for (int offset = 0; offset + 5 <= x.length; offset++) {
+            double[] left = Arrays.copyOfRange(x, offset, offset + 5);
+            double[] right = Arrays.copyOfRange(y, offset, offset + 5);
+            assertEquals(Correlation.pearson(left, right, alt, drop),
+                    Correlation.pearson(x, y, offset, 5, alt, drop, scratch));
+            assertEquals(Correlation.spearman(left, right, alt, drop),
+                    Correlation.spearman(x, y, offset, 5, alt, drop, scratch));
+            assertEquals(Correlation.kendall(left, right, variant, method, alt, drop),
+                    Correlation.kendall(x, y, offset, 5, variant, method, alt, drop, scratch));
+        }
+    }
+
+    @Test
+    void rollingWindowsCheckBoundsAndMinimumFinitePairs() {
+        double[] x = {1, 2, 3, 4};
+        double[] y = {4, Double.NaN, 2};
+        var scratch = new Correlation.Scratch();
+        assertThrows(IllegalArgumentException.class, () -> Correlation.pearson(x, y, -1, 2, scratch));
+        assertThrows(IllegalArgumentException.class, () -> Correlation.spearman(x, y, 2, 2, scratch));
+        assertThrows(IllegalArgumentException.class, () -> Correlation.kendall(x, x, Integer.MAX_VALUE, 2, scratch));
+        assertThrows(IllegalArgumentException.class, () -> Correlation.pearson(x, x, 1, 1, scratch));
+        assertThrows(IllegalArgumentException.class, () -> Correlation.spearman(x, y, 1, 2, scratch));
+        assertThrows(IllegalArgumentException.class, () -> Correlation.pearson(x, y, 1, 2,
+                Correlation.Alternative.TWO_SIDED, MissingPolicy.DROP, scratch));
     }
 
     @Test
@@ -486,7 +538,7 @@ class CorrelationTest {
                 Correlation.Alternative.TWO_SIDED, MissingPolicy.RAISE, Double.NaN, Double.NaN, 0.0, 0.0);
     }
 
-    private static Correlation.MatrixResult matrix(CorrelationKind kind, double[] data, int observations, int variables,
+    private static Correlation.Matrix matrix(CorrelationKind kind, double[] data, int observations, int variables,
                                                    Correlation.Alternative alternative, MissingPolicy missingPolicy) {
         return switch (kind) {
             case PEARSON -> Correlation.pearson(data, observations, variables, alternative, missingPolicy);
@@ -495,7 +547,7 @@ class CorrelationTest {
         };
     }
 
-    private static Correlation.Result scalar(CorrelationKind kind, double[] left, double[] right) {
+    private static Correlation scalar(CorrelationKind kind, double[] left, double[] right) {
         return switch (kind) {
             case PEARSON -> Correlation.pearson(left, right);
             case SPEARMAN -> Correlation.spearman(left, right);

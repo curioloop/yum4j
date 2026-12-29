@@ -16,8 +16,7 @@ import java.util.random.RandomGenerator;
  *       {@link #cdf}, {@link #ccdf}, {@link #logCdf}, {@link #logCcdf}, {@link #quantile}.</li>
  *   <li><b>Batch evaluation</b> — {@link #batch(Metric, double[], int, int, int, double[], int)}
  *       evaluates any metric over a strided array. Distributions
- *       override this to hoist normalising constants out of the loop
- *       (10× speedup for Normal/Exponential).</li>
+ *       override this to hoist normalising constants out of the loop.</li>
  *   <li><b>Sampling</b> — {@link #sample(RandomGenerator)} and
  *       {@link #sample(RandomGenerator, int, double[], int, int)} draw
  *       random variates. The batch form writes into a strided output
@@ -59,7 +58,13 @@ public interface Distribution {
         /** Complementary CDF: {@code 1 - cdf(x)}. */
         CCDF,
         /** Quantile (inverse CDF). Input is a probability in [0, 1]. */
-        QUANTILE
+        QUANTILE,
+        /** Logarithm of the lower-tail probability. */
+        LOG_CDF,
+        /** Logarithm of the upper-tail probability. */
+        LOG_CCDF,
+        /** Inverse survival function, taking the upper-tail probability directly. */
+        QUANTILE_UPPER_TAIL
     }
 
     // ── Single-point evaluation ───────────────────────────────────────
@@ -211,6 +216,11 @@ public interface Distribution {
 
     // ── Batch evaluation ──────────────────────────────────────────────
 
+    /** Evaluate every element of {@code x}, allowing {@code out == x}. */
+    default void batch(Metric metric, double[] x, double[] out) {
+        batch(metric, x, 0, 1, x.length, out, 0);
+    }
+
     /**
      * Evaluate the given {@link Metric} over a strided input array,
      * writing results into {@code out[outOff..outOff+n)}.
@@ -220,6 +230,11 @@ public interface Distribution {
      * to provide optimised batch kernels that hoist normalising constants
      * out of the loop.
      *
+     * <p>A zero count is a no-op. Negative strides read backwards and zero
+     * stride broadcasts one value. Layout errors fail before writing. For a
+     * scalar domain error, earlier results remain written. In-place use is
+     * supported if no write overwrites an unread input.
+     *
      * @param metric   which function to evaluate
      * @param x        input array
      * @param xOff     first input index
@@ -227,17 +242,25 @@ public interface Distribution {
      * @param n        number of elements to evaluate
      * @param out      output array (length ≥ {@code outOff + n})
      * @param outOff   first output index
+     * @throws IllegalArgumentException if {@code n} is negative
+     * @throws IndexOutOfBoundsException if a nonempty slice exceeds either array
      */
     default void batch(Metric metric,
                          double[] x, int xOff, int xStride, int n,
                          double[] out, int outOff) {
         if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
         switch (metric) {
             case LOG_PDF  -> { for (int i = 0; i < n; i++) out[outOff + i] = logPdf(x[xOff + i * xStride]); }
             case PDF      -> { for (int i = 0; i < n; i++) out[outOff + i] = pdf(x[xOff + i * xStride]); }
             case CDF      -> { for (int i = 0; i < n; i++) out[outOff + i] = cdf(x[xOff + i * xStride]); }
             case CCDF     -> { for (int i = 0; i < n; i++) out[outOff + i] = ccdf(x[xOff + i * xStride]); }
             case QUANTILE -> { for (int i = 0; i < n; i++) out[outOff + i] = quantile(x[xOff + i * xStride]); }
+            case LOG_CDF  -> { for (int i = 0; i < n; i++) out[outOff + i] = logCdf(x[xOff + i * xStride]); }
+            case LOG_CCDF -> { for (int i = 0; i < n; i++) out[outOff + i] = logCcdf(x[xOff + i * xStride]); }
+            case QUANTILE_UPPER_TAIL -> {
+                for (int i = 0; i < n; i++) out[outOff + i] = quantileUpperTail(x[xOff + i * xStride]);
+            }
         }
     }
 
@@ -250,7 +273,9 @@ public interface Distribution {
      * @return a sample from this distribution
      * @throws UnsupportedOperationException for improper distributions
      */
-    double sample(RandomGenerator g);
+    default double sample(RandomGenerator g) {
+        return quantile(g.nextDouble());
+    }
 
     /**
      * Draw {@code n} random variates into a strided output buffer.

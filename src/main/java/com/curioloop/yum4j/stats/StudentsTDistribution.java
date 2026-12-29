@@ -77,7 +77,7 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
     }
 
     public double quantile(double probability) {
-        validateProbability(probability, "probability");
+        Distributions.validateProbability(probability, "probability");
         if ((probability == 0.0) || (probability == 1.0)) {
             throw new ArithmeticException("StudentsTDistribution.quantile overflow: probability=" + probability);
         }
@@ -85,7 +85,7 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
     }
 
     public double quantileUpperTail(double probability) {
-        validateProbability(probability, "probability");
+        Distributions.validateProbability(probability, "probability");
         if ((probability == 0.0) || (probability == 1.0)) {
             throw new ArithmeticException("StudentsTDistribution.quantileUpperTail overflow: probability=" + probability);
         }
@@ -190,6 +190,7 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
                             double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             double logConst = studentLogConst(degreesOfFreedom);
             for (int i = 0; i < n; i++) {
                 out[outOff + i] = logPdf(x[xOff + i * xStride], logConst);
@@ -241,8 +242,8 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
                                               double beta,
                                               double sampleStandardDeviation,
                                               double hint) {
-        validateProbability(alpha, "alpha");
-        validateProbability(beta, "beta");
+        Distributions.validateProbability(alpha, "alpha");
+        Distributions.validateProbability(beta, "beta");
         if (!Double.isFinite(differenceFromMean) || differenceFromMean == 0.0) {
             throw new IllegalArgumentException("differenceFromMean must be finite and non-zero: " + differenceFromMean);
         }
@@ -351,12 +352,6 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
     private static void validateDegreesOfFreedom(double degreesOfFreedom) {
         if (!(degreesOfFreedom > 0.0)) {
             throw new IllegalArgumentException("degreesOfFreedom must be positive or +infinity: " + degreesOfFreedom);
-        }
-    }
-
-    private static void validateProbability(double probability, String name) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException(name + " must be in [0, 1]: " + probability);
         }
     }
 }

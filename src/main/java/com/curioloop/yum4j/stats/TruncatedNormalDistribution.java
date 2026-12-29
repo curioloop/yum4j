@@ -192,7 +192,7 @@ public value record TruncatedNormalDistribution(double mu, double sigma, double 
     }
 
     private double inverse(double p, boolean upper, double left, double right, double mass) {
-        validateProbability(p);
+        Distributions.validateProbability(p);
         if (p == 0.0) return upper ? b : a;
         if (p == 1.0) return upper ? a : b;
         if (p > 0.5) {
@@ -283,6 +283,7 @@ public value record TruncatedNormalDistribution(double mu, double sigma, double 
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n,
                             double[] out, int outOff) {
         if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
         if (metric == Metric.CDF || metric == Metric.CCDF) {
             double mass = centralMass();
             for (int i = 0; i < n; i++) {
@@ -375,10 +376,4 @@ public value record TruncatedNormalDistribution(double mu, double sigma, double 
     }
 
     // ---------------------------------------------------------------
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
-    }
 }

@@ -7,7 +7,6 @@ import com.curioloop.yum4j.math.Gamma;
 import com.curioloop.yum4j.math.Hypergeometric;
 import com.curioloop.yum4j.math.Minima;
 import com.curioloop.yum4j.math.Normal;
-import com.curioloop.yum4j.quad.de.DEPool;
 import com.curioloop.yum4j.quad.de.DoubleExponentialCore;
 
 /** Boost-style non-central Student's t distribution with aligned PDF/CDF/quantile branches. */
@@ -23,8 +22,6 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
     private static final int MAX_SERIES_ITERATIONS = 100000;
     private static final int MODE_MINIMIZER_BITS = 48;
     private static final int MODE_MINIMIZER_ITERATIONS = 256;
-    private static final int PDF_INTEGRAL_MAX_REFINEMENTS = 9;
-    private static final DEPool PDF_INTEGRAL_POOL = new DEPool();
 
     public NonCentralTDistribution {
         validateDegreesOfFreedom(degreesOfFreedom);
@@ -70,7 +67,7 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.NEGATIVE_INFINITY;
         }
@@ -86,7 +83,7 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.POSITIVE_INFINITY;
         }
@@ -490,10 +487,7 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
                 return Math.exp(logPower + gaussianExponent);
             },
             0.0,
-            Double.POSITIVE_INFINITY,
-            ROOT_EPSILON,
-            PDF_INTEGRAL_MAX_REFINEMENTS,
-            PDF_INTEGRAL_POOL
+            Double.POSITIVE_INFINITY
         ).value();
         return leading * integral
             / (SQRT_PI * Gamma.tgamma(v / 2.0) * Math.pow(2.0, (v - 1.0) / 2.0) * Math.pow(xSquaredPlusV, (v + 1.0) / 2.0));
@@ -697,12 +691,6 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
     private static void validateX(double x) {
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

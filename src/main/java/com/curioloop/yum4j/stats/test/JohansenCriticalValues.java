@@ -95,18 +95,13 @@ final class JohansenCriticalValues {
     private JohansenCriticalValues() {
     }
 
-    static double[] maxEigen(int dimension, int detOrder) {
-        return values(MAX_EIGEN, dimension, detOrder);
-    }
-
-    static double[] trace(int dimension, int detOrder) {
-        return values(TRACE, dimension, detOrder);
-    }
-
-    private static double[] values(double[][][] table, int dimension, int detOrder) {
+    static void copyTo(int dimension, int detOrder, double[] trace, double[] maxEigen, int offset) {
         if (detOrder < -1 || detOrder > 1 || dimension < 1 || dimension > 12) {
-            return new double[]{Double.NaN, Double.NaN, Double.NaN};
+            java.util.Arrays.fill(trace, offset, offset + 3, Double.NaN);
+            java.util.Arrays.fill(maxEigen, offset, offset + 3, Double.NaN);
+            return;
         }
-        return table[detOrder + 1][dimension - 1].clone();
+        System.arraycopy(TRACE[detOrder + 1][dimension - 1], 0, trace, offset, 3);
+        System.arraycopy(MAX_EIGEN[detOrder + 1][dimension - 1], 0, maxEigen, offset, 3);
     }
 }

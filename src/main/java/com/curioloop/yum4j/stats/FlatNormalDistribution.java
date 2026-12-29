@@ -101,6 +101,7 @@ public value record FlatNormalDistribution(double location) implements Continuou
                             double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             for (int i = 0; i < n; i++) {
                 double v = x[xOff + i * xStride];
                 out[outOff + i] = (Double.isNaN(v) || Double.isInfinite(v))

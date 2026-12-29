@@ -136,7 +136,7 @@ public value record NonCentralBetaDistribution(double alpha, double beta, double
 
     public static double quantile(double a, double b, double nonCentrality, double probability) {
         validateParameters(a, b, nonCentrality);
-        validateProbability(probability, "quantile");
+        Distributions.validateProbability(probability, "quantile: probability");
 
         if (probability == 0.0) {
             return 0.0;
@@ -153,7 +153,7 @@ public value record NonCentralBetaDistribution(double alpha, double beta, double
 
     public static double quantileUpperTail(double a, double b, double nonCentrality, double probability) {
         validateParameters(a, b, nonCentrality);
-        validateProbability(probability, "quantileUpperTail");
+        Distributions.validateProbability(probability, "quantileUpperTail: probability");
 
         if (probability == 1.0) {
             return 0.0;
@@ -486,9 +486,4 @@ public value record NonCentralBetaDistribution(double alpha, double beta, double
         }
     }
 
-    private static void validateProbability(double probability, String functionName) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException(functionName + ": probability must be in [0, 1]: " + probability);
-        }
-    }
 }

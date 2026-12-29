@@ -464,16 +464,16 @@ public final class DoubleExponentialCore {
         if (Double.isNaN(lower) || Double.isNaN(upper)) {
             throw new IllegalArgumentException("NaN supplied as one limit of integration.");
         }
-        DEPool pool = workspace != null ? workspace : new DEPool();
-        DETable table = initExpSinhTable(maxRefinements, pool);
+        int rows = requestedRows(maxRefinements, DEOpts.EXP_SINH.baseTable().rowCount());
+        DETable table = initExpSinhTable(rows, workspace);
         if (Double.isFinite(lower) && upper >= Double.MAX_VALUE) {
             if (lower == 0.0) {
-                return integrateExpSinh(function, table, pool, tolerance);
+                return integrateExpSinh(function, table, rows, tolerance);
             }
-            return integrateExpSinh(t -> function.applyAsDouble(t + lower), table, pool, tolerance);
+            return integrateExpSinh(t -> function.applyAsDouble(t + lower), table, rows, tolerance);
         }
         if (Double.isFinite(upper) && lower <= -Double.MAX_VALUE) {
-            return integrateExpSinh(t -> function.applyAsDouble(upper - t), table, pool, tolerance);
+            return integrateExpSinh(t -> function.applyAsDouble(upper - t), table, rows, tolerance);
         }
         if (lower <= -Double.MAX_VALUE && upper >= Double.MAX_VALUE) {
             throw new IllegalArgumentException(
@@ -533,9 +533,8 @@ public final class DoubleExponentialCore {
      * The first two rows also define a numerically active abscissa window so later refinements
      * can skip tails that are already zero at machine precision.
      */
-    private static Quadrature integrateExpSinh(DoubleUnaryOperator function, DETable table, DEPool pool, double tolerance) {
-        DETable base = pool.opts.baseTable();
-        int rowCount = activeRowCount(base, table, pool);
+    private static Quadrature integrateExpSinh(DoubleUnaryOperator function, DETable table, int rowCount, double tolerance) {
+        DETable base = DEOpts.EXP_SINH.baseTable();
         double minAbscissa = 0.0;
         double maxAbscissa = Double.MAX_VALUE;
         int row0Start = table.rowStart(0);
@@ -1038,22 +1037,23 @@ public final class DoubleExponentialCore {
         return quadrature(estimate1, error, l11, level, tolerance);
     }
 
-    private static DETable initExpSinhTable(int maxRefinements, DEPool pool) {
-        DETable base = pool.select(DEOpts.EXP_SINH);
+    private static DETable initExpSinhTable(int rowCount, DEPool pool) {
+        DETable base = pool == null ? DEOpts.EXP_SINH.baseTable() : pool.select(DEOpts.EXP_SINH);
         int precomputedRows = base.rowCount();
-        int rowCount = requestedRows(maxRefinements, precomputedRows);
         if (rowCount <= precomputedRows) {
             return base;
         }
-        if (pool.refine != null && pool.refine.rowCount() >= rowCount) {
+        if (pool != null && pool.refine != null && pool.refine.rowCount() >= rowCount) {
             pool.refineRows = rowCount;
             return pool.refine;
         }
         DETable refine = rowCount <= SharedRefineTables.DEFAULT_EXP_SINH_ROW_COUNT
             ? SharedRefineTables.EXP_SINH
             : buildExpSinhRefineTable(rowCount, base, precomputedRows);
-        pool.refine = refine;
-        pool.refineRows = rowCount;
+        if (pool != null) {
+            pool.refine = refine;
+            pool.refineRows = rowCount;
+        }
         return refine;
     }
 

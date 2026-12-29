@@ -63,13 +63,13 @@ public value record DiracDistribution(double location) implements ContinuousDist
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         return location;
     }
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         return location;
     }
 
@@ -100,6 +100,7 @@ public value record DiracDistribution(double location) implements ContinuousDist
                             double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             final double loc = location;
             for (int i = 0; i < n; i++) {
                 double v = x[xOff + i * xStride];
@@ -129,10 +130,4 @@ public value record DiracDistribution(double location) implements ContinuousDist
     }
 
     // ---------------------------------------------------------------
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
-    }
 }

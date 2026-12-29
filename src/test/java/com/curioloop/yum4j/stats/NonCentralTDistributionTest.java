@@ -2,10 +2,29 @@ package com.curioloop.yum4j.stats;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class NonCentralTDistributionTest {
+
+    @Test
+    void concurrentOppositeTailDensitiesMatchSerialIntegration() throws Exception {
+        var distribution = new NonCentralTDistribution(7, 8);
+        double[] points = {-5, -8, -12};
+        double[] expected = java.util.Arrays.stream(points).map(distribution::pdf).toArray();
+        Callable<Void> task = () -> {
+            for (int i = 0; i < points.length; i++) {
+                assertEquals(expected[i], distribution.pdf(points[i]));
+            }
+            return null;
+        };
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (var result : pool.invokeAll(java.util.Collections.nCopies(16, task))) result.get();
+        }
+    }
 
     @Test
     void zeroNonCentralityReducesToStudentsTDistribution() {

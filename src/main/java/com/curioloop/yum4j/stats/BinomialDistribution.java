@@ -116,7 +116,7 @@ public final class BinomialDistribution implements DiscreteDistribution {
     }
 
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0 || successProbability == 0.0 || trials == 0) {
             return 0.0;
         }
@@ -128,7 +128,7 @@ public final class BinomialDistribution implements DiscreteDistribution {
     }
 
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (successProbability == 0.0) {
             return 0.0;
         }
@@ -205,12 +205,6 @@ public final class BinomialDistribution implements DiscreteDistribution {
         }
     }
 
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
-    }
-
     @Override
     public double logPdf(double x) {
         if (Double.isNaN(x) || Double.isInfinite(x) || x < 0.0 || x > trials || !isIntegralPoint(x)) {
@@ -231,6 +225,7 @@ public final class BinomialDistribution implements DiscreteDistribution {
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n, double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             final double logP = logSuccessProbability;
             final double logQ = logFailureProbability;
             final double lgN1 = lgammaTrialsPlus1;

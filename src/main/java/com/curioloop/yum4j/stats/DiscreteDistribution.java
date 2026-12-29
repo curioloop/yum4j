@@ -5,18 +5,9 @@ package com.curioloop.yum4j.stats;
  *
  * <p>{@link #logPdf(double)} is interpreted as the log probability mass;
  * inputs not in the support return {@link Double#NEGATIVE_INFINITY}.
- * Batch sampling writes exact whole-number {@code double} values.
+ * Batch sampling writes whole-number {@code double} values. For unbounded
+ * counts the far endpoint (lower probability one or upper probability zero)
+ * throws {@link ArithmeticException}; finite ranges use their endpoint.
  */
 public interface DiscreteDistribution extends Distribution {
-
-    @Override
-    default double logPdf(double x) {
-        double p = pdf(x);
-        return p > 0.0 ? Math.log(p) : Double.NEGATIVE_INFINITY;
-    }
-
-    @Override
-    default double sample(java.util.random.RandomGenerator g) {
-        return quantile(g.nextDouble());
-    }
 }

@@ -92,10 +92,8 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
             trace += logTail;
             traceStatistic[rank] = -rows * trace;
             maxEigenStatistic[rank] = -rows * logTail;
-            System.arraycopy(JohansenCriticalValues.trace(equations - rank, detOrder), 0,
-                    traceCriticalValues, rank * 3, 3);
-            System.arraycopy(JohansenCriticalValues.maxEigen(equations - rank, detOrder), 0,
-                    maxEigenCriticalValues, rank * 3, 3);
+            JohansenCriticalValues.copyTo(equations - rank, detOrder,
+                    traceCriticalValues, maxEigenCriticalValues, rank * 3);
         }
 
         return new Johansen(rkt, r0t, rows, equations, eig.eigenvalues, eig.eigenvectors,

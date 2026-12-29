@@ -50,7 +50,7 @@ public value record NonCentralChiSquareDistribution(double degreesOfFreedom, dou
     }
 
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return 0.0;
         }
@@ -61,7 +61,7 @@ public value record NonCentralChiSquareDistribution(double degreesOfFreedom, dou
     }
 
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 1.0) {
             return 0.0;
         }
@@ -589,12 +589,6 @@ public value record NonCentralChiSquareDistribution(double degreesOfFreedom, dou
     private static void validateX(double x) {
         if (!Double.isFinite(x) || x < 0.0) {
             throw new IllegalArgumentException("x must be finite and non-negative: " + x);
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 

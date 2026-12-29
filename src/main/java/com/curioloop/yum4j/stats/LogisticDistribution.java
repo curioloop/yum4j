@@ -80,7 +80,7 @@ public value record LogisticDistribution(double location, double scale) implemen
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.NEGATIVE_INFINITY;
         }
@@ -92,7 +92,7 @@ public value record LogisticDistribution(double location, double scale) implemen
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.POSITIVE_INFINITY;
         }
@@ -163,12 +163,6 @@ public value record LogisticDistribution(double location, double scale) implemen
         }
     }
 
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
-    }
-
     // ---------------------------------------------------------------
     // Batch / Sampling specialisations (particle-filter hot path)
     // ---------------------------------------------------------------
@@ -194,6 +188,7 @@ public value record LogisticDistribution(double location, double scale) implemen
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n,
                             double[] out, int outOff) {
         if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
         switch (metric) {
             case LOG_PDF -> {
                 final double mu = location;

@@ -66,7 +66,7 @@ public value record ArcsineDistribution(double xMin, double xMax) implements Con
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return xMin;
         }
@@ -80,7 +80,7 @@ public value record ArcsineDistribution(double xMin, double xMax) implements Con
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 1.0) {
             return xMin;
         }
@@ -126,12 +126,6 @@ public value record ArcsineDistribution(double xMin, double xMax) implements Con
     private void validateX(double x) {
         if (!Double.isFinite(x) || x < xMin || x > xMax) {
             throw new IllegalArgumentException("x must be finite and in [xMin, xMax]: " + x);
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 }

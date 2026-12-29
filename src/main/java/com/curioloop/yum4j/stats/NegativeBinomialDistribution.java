@@ -124,13 +124,7 @@ public value record NegativeBinomialDistribution(double successes, double succes
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
-        if (probability == 1.0) {
-            throw quantileOverflow("quantile", probability);
-        }
-        if (probability == 0.0) {
-            return 0.0;
-        }
+        if (StatisticsQuantileSupport.atCountOrigin(probability, false, "NegativeBinomialDistribution")) return 0.0;
         if (successFraction == 0.0) {
             throw quantileOverflow("quantile", probability);
         }
@@ -139,13 +133,7 @@ public value record NegativeBinomialDistribution(double successes, double succes
 
     @Override
     public double quantileUpperTail(double probability) {
-        validateProbability(probability);
-        if (probability == 1.0) {
-            return 0.0;
-        }
-        if (probability == 0.0) {
-            throw quantileOverflow("quantileUpperTail", probability);
-        }
+        if (StatisticsQuantileSupport.atCountOrigin(probability, true, "NegativeBinomialDistribution")) return 0.0;
         if (successFraction == 0.0) {
             throw quantileOverflow("quantileUpperTail", probability);
         }
@@ -199,12 +187,6 @@ public value record NegativeBinomialDistribution(double successes, double succes
     private static void validateX(double x) {
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
-        }
-    }
-
-    private static void validateProbability(double probability) {
-        if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
     }
 

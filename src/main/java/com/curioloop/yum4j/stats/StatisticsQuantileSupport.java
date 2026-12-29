@@ -22,7 +22,7 @@ final class StatisticsQuantileSupport {
 
     static double continuousQuantile(ContinuousDistribution distribution, double probability, double guess,
                                      boolean upperTail, double standardDeviation) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         Double2 range = distribution.range();
         if (probability == (upperTail ? 1.0 : 0.0)) {
             return lowerQuantileEndpoint(range.lower());
@@ -62,6 +62,15 @@ final class StatisticsQuantileSupport {
         throw new ArithmeticException("Unable to bracket continuous quantile root");
     }
 
+    static boolean atCountOrigin(double probability, boolean upperTail, String distribution) {
+        Distributions.validateProbability(probability);
+        if (probability == (upperTail ? 0.0 : 1.0)) {
+            String method = upperTail ? "quantileUpperTail" : "quantile";
+            throw new ArithmeticException(distribution + "." + method + " overflow: probability=" + probability);
+        }
+        return probability == (upperTail ? 1.0 : 0.0);
+    }
+
     static double discreteQuantile(DiscreteDistribution distribution, double probability) {
         return discreteQuantile(distribution, probability, false);
     }
@@ -71,7 +80,7 @@ final class StatisticsQuantileSupport {
     }
 
     private static double discreteQuantile(DiscreteDistribution distribution, double probability, boolean upperTail) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         Double2 range = distribution.range();
         if (probability == (upperTail ? 1.0 : 0.0)) {
             return lowerQuantileEndpoint(range.lower());
@@ -233,12 +242,6 @@ final class StatisticsQuantileSupport {
             return Long.MAX_VALUE;
         }
         return (long) Math.floor(value);
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
     }
 
     private static double lowerQuantileEndpoint(double lower) {

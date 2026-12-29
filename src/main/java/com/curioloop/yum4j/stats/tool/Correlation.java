@@ -14,16 +14,16 @@ import java.util.Arrays;
  * <p>The scalar methods mirror the core SciPy {@code scipy.stats} behavior for
  * one-dimensional numeric inputs. Missing values are rejected by default; use
  * {@link MissingPolicy#DROP} to run a pairwise-complete calculation.</p>
+ *
+ * @param statistic correlation coefficient
+ * @param pValue p-value for the selected alternative hypothesis
  */
-public final class Correlation {
+public record Correlation(double statistic, double pValue) {
 
     private static final NormalDistribution STANDARD_NORMAL = new NormalDistribution();
 
-    private Correlation() {
-    }
-
     /**
-     * Reusable working storage for sequential scalar and matrix calls. Buffers
+     * Reusable working storage for sequential scalar, rolling window, and matrix calls. Buffers
      * grow on demand; results never alias them. Not safe for concurrent use.
      */
     public static final class Scratch {
@@ -69,13 +69,9 @@ public final class Correlation {
         EXACT
     }
 
-    /** Scalar correlation result. */
-    public record Result(double statistic, double pValue) {
-    }
-
     /** Row-major pairwise correlation and p-value matrices. */
-    public record MatrixResult(double[] statistic, double[] pValue, int variables) {
-        public MatrixResult {
+    public record Matrix(double[] statistic, double[] pValue, int variables) {
+        public Matrix {
             if (variables <= 0) throw new IllegalArgumentException("variables must be positive");
             if (statistic.length != variables * variables) {
                 throw new IllegalArgumentException("statistic length must equal variables * variables");
@@ -94,73 +90,111 @@ public final class Correlation {
         }
     }
 
-    public static Result pearson(double[] left, double[] right) {
+    public static Correlation pearson(double[] left, double[] right) {
         return pearson(left, right, Alternative.TWO_SIDED, MissingPolicy.RAISE);
     }
 
-    public static Result pearson(double[] left, double[] right, Alternative alternative) {
+    public static Correlation pearson(double[] left, double[] right, Alternative alternative) {
         return pearson(left, right, alternative, MissingPolicy.RAISE);
     }
 
-    public static Result pearson(double[] left, double[] right, Alternative alternative, MissingPolicy missing) {
+    public static Correlation pearson(double[] left, double[] right, Alternative alternative, MissingPolicy missing) {
         PairedData data = pairedData(left, right, missing, missing == MissingPolicy.DROP ? new Scratch() : null);
         return pearsonChecked(data.left, data.right, data.length, alternative);
     }
 
-    public static Result spearman(double[] left, double[] right) {
+    /** Two-sided Pearson correlation on the same window of both arrays, rejecting non-finite pairs. */
+    public static Correlation pearson(double[] left, double[] right, int offset, int length, Scratch scratch) {
+        return pearson(left, right, offset, length, Alternative.TWO_SIDED, MissingPolicy.RAISE, scratch);
+    }
+
+    /** Pearson correlation on {@code [offset, offset + length)} of both arrays. */
+    public static Correlation pearson(double[] left, double[] right, int offset, int length,
+                                 Alternative alternative, MissingPolicy missing, Scratch scratch) {
+        PairedData data = pairedData(left, right, offset, length, missing, scratch);
+        return pearsonChecked(data.left, data.right, data.length, alternative);
+    }
+
+    public static Correlation spearman(double[] left, double[] right) {
         return spearman(left, right, Alternative.TWO_SIDED, MissingPolicy.RAISE);
     }
 
-    public static Result spearman(double[] left, double[] right, Alternative alternative) {
+    public static Correlation spearman(double[] left, double[] right, Alternative alternative) {
         return spearman(left, right, alternative, MissingPolicy.RAISE);
     }
 
-    public static Result spearman(double[] left, double[] right, Alternative alternative, MissingPolicy missing) {
+    public static Correlation spearman(double[] left, double[] right, Alternative alternative, MissingPolicy missing) {
         return spearman(left, right, alternative, missing, new Scratch());
     }
 
-    public static Result spearman(double[] left, double[] right, Alternative alternative, MissingPolicy missing,
+    public static Correlation spearman(double[] left, double[] right, Alternative alternative, MissingPolicy missing,
                                   Scratch scratch) {
         PairedData data = pairedData(left, right, missing, scratch);
         return spearmanChecked(data.left, data.right, data.length, alternative, scratch);
     }
 
-    private static Result spearmanChecked(double[] left, double[] right, int length, Alternative alternative,
+    /** Two-sided Spearman correlation on the same window of both arrays, rejecting non-finite pairs. */
+    public static Correlation spearman(double[] left, double[] right, int offset, int length, Scratch scratch) {
+        return spearman(left, right, offset, length, Alternative.TWO_SIDED, MissingPolicy.RAISE, scratch);
+    }
+
+    /** Spearman correlation with ranks computed within {@code [offset, offset + length)}. */
+    public static Correlation spearman(double[] left, double[] right, int offset, int length,
+                                  Alternative alternative, MissingPolicy missing, Scratch scratch) {
+        PairedData data = pairedData(left, right, offset, length, missing, scratch);
+        return spearmanChecked(data.left, data.right, data.length, alternative, scratch);
+    }
+
+    private static Correlation spearmanChecked(double[] left, double[] right, int length, Alternative alternative,
                                            Scratch scratch) {
         scratch.leftRanks = Scratch.ensure(scratch.leftRanks, length);
         scratch.rightRanks = Scratch.ensure(scratch.rightRanks, length);
         rankAverage(left, length, scratch, scratch.leftRanks);
         rankAverage(right, length, scratch, scratch.rightRanks);
         double statistic = pearsonStatistic(scratch.leftRanks, scratch.rightRanks, length);
-        if (Double.isNaN(statistic)) return new Result(Double.NaN, Double.NaN);
+        if (Double.isNaN(statistic)) return new Correlation(Double.NaN, Double.NaN);
         double pValue = spearmanPValue(statistic, length, alternative);
-        return new Result(statistic, pValue);
+        return new Correlation(statistic, pValue);
     }
 
-    public static Result kendall(double[] left, double[] right) {
+    public static Correlation kendall(double[] left, double[] right) {
         return kendall(left, right, KendallVariant.B, KendallMethod.AUTO, Alternative.TWO_SIDED, MissingPolicy.RAISE);
     }
 
-    public static Result kendall(double[] left, double[] right, Alternative alternative) {
+    public static Correlation kendall(double[] left, double[] right, Alternative alternative) {
         return kendall(left, right, KendallVariant.B, KendallMethod.AUTO, alternative, MissingPolicy.RAISE);
     }
 
-    public static Result kendall(double[] left, double[] right, KendallVariant variant,
+    public static Correlation kendall(double[] left, double[] right, KendallVariant variant,
                                  KendallMethod method, Alternative alternative, MissingPolicy missing) {
         return kendall(left, right, variant, method, alternative, missing, new Scratch());
     }
 
-    public static Result kendall(double[] left, double[] right, KendallVariant variant, KendallMethod method,
+    public static Correlation kendall(double[] left, double[] right, KendallVariant variant, KendallMethod method,
                                  Alternative alternative, MissingPolicy missing, Scratch scratch) {
         PairedData data = pairedData(left, right, missing, scratch);
         return kendallChecked(data.left, data.right, data.length, variant, method, alternative, scratch);
     }
 
-    public static MatrixResult pearson(double[] data, int observations, int variables) {
+    /** Two-sided Kendall tau-b with automatic p-value selection, rejecting non-finite pairs. */
+    public static Correlation kendall(double[] left, double[] right, int offset, int length, Scratch scratch) {
+        return kendall(left, right, offset, length, KendallVariant.B, KendallMethod.AUTO,
+                Alternative.TWO_SIDED, MissingPolicy.RAISE, scratch);
+    }
+
+    /** Kendall correlation on {@code [offset, offset + length)} of both arrays. */
+    public static Correlation kendall(double[] left, double[] right, int offset, int length,
+                                 KendallVariant variant, KendallMethod method, Alternative alternative,
+                                 MissingPolicy missing, Scratch scratch) {
+        PairedData data = pairedData(left, right, offset, length, missing, scratch);
+        return kendallChecked(data.left, data.right, data.length, variant, method, alternative, scratch);
+    }
+
+    public static Matrix pearson(double[] data, int observations, int variables) {
         return pearson(data, observations, variables, Alternative.TWO_SIDED, MissingPolicy.RAISE);
     }
 
-    public static MatrixResult pearson(double[] data, int observations, int variables,
+    public static Matrix pearson(double[] data, int observations, int variables,
                                        Alternative alternative, MissingPolicy missing) {
         checkMatrix(data, observations, variables);
         MissingPolicy policy = missingPolicy(missing);
@@ -172,16 +206,16 @@ public final class Correlation {
                 (x, y, n, alt, work) -> pearsonChecked(x, y, n, alt));
     }
 
-    public static MatrixResult spearman(double[] data, int observations, int variables) {
+    public static Matrix spearman(double[] data, int observations, int variables) {
         return spearman(data, observations, variables, Alternative.TWO_SIDED, MissingPolicy.RAISE);
     }
 
-    public static MatrixResult spearman(double[] data, int observations, int variables,
+    public static Matrix spearman(double[] data, int observations, int variables,
                                         Alternative alternative, MissingPolicy missing) {
         return spearman(data, observations, variables, alternative, missing, new Scratch());
     }
 
-    public static MatrixResult spearman(double[] data, int observations, int variables,
+    public static Matrix spearman(double[] data, int observations, int variables,
                                         Alternative alternative, MissingPolicy missing, Scratch scratch) {
         checkMatrix(data, observations, variables);
         MissingPolicy policy = missingPolicy(missing);
@@ -192,16 +226,16 @@ public final class Correlation {
         return pairwiseChecked(data, observations, variables, alternative, policy, scratch, Correlation::spearmanChecked);
     }
 
-    public static MatrixResult kendall(double[] data, int observations, int variables) {
+    public static Matrix kendall(double[] data, int observations, int variables) {
         return kendall(data, observations, variables, Alternative.TWO_SIDED, MissingPolicy.RAISE);
     }
 
-    public static MatrixResult kendall(double[] data, int observations, int variables,
+    public static Matrix kendall(double[] data, int observations, int variables,
                                        Alternative alternative, MissingPolicy missing) {
         return kendall(data, observations, variables, alternative, missing, new Scratch());
     }
 
-    public static MatrixResult kendall(double[] data, int observations, int variables,
+    public static Matrix kendall(double[] data, int observations, int variables,
                                        Alternative alternative, MissingPolicy missing, Scratch scratch) {
         checkMatrix(data, observations, variables);
         MissingPolicy policy = missingPolicy(missing);
@@ -211,10 +245,10 @@ public final class Correlation {
     }
 
     private interface PairwiseFunction {
-        Result compute(double[] left, double[] right, int length, Alternative alternative, Scratch scratch);
+        Correlation compute(double[] left, double[] right, int length, Alternative alternative, Scratch scratch);
     }
 
-    private static MatrixResult pairwiseChecked(double[] data, int observations, int variables,
+    private static Matrix pairwiseChecked(double[] data, int observations, int variables,
                                                 Alternative alternative, MissingPolicy missing,
                                                 Scratch scratch, PairwiseFunction function) {
         scratch.preparePair(observations);
@@ -236,7 +270,7 @@ public final class Correlation {
                     } else {
                         BLAS.dcopy(observations, data, column, variables, scratch.right, 0, 1);
                     }
-                    Result result = function.compute(scratch.left, scratch.right, length, alternative, scratch);
+                    Correlation result = function.compute(scratch.left, scratch.right, length, alternative, scratch);
                     statistic[offset] = result.statistic;
                     pValue[offset] = result.pValue;
                 }
@@ -244,22 +278,22 @@ public final class Correlation {
                 pValue[column * variables + row] = pValue[offset];
             }
         }
-        return new MatrixResult(statistic, pValue, variables);
+        return new Matrix(statistic, pValue, variables);
     }
 
-    private static MatrixResult pearsonCompleteMatrix(double[] data, int observations, int variables,
+    private static Matrix pearsonCompleteMatrix(double[] data, int observations, int variables,
                                                       Alternative alternative) {
         NormalizedMatrix normalized = normalizedColumns(data, observations, variables, false, new Scratch());
         return completeMatrixResult(normalized, observations, variables, alternative, true);
     }
 
-    private static MatrixResult spearmanCompleteMatrix(double[] data, int observations, int variables,
+    private static Matrix spearmanCompleteMatrix(double[] data, int observations, int variables,
                                                        Alternative alternative, Scratch scratch) {
         NormalizedMatrix normalized = normalizedColumns(data, observations, variables, true, scratch);
         return completeMatrixResult(normalized, observations, variables, alternative, false);
     }
 
-    private static MatrixResult completeMatrixResult(NormalizedMatrix normalized, int observations, int variables,
+    private static Matrix completeMatrixResult(NormalizedMatrix normalized, int observations, int variables,
                                                      Alternative alternative, boolean pearsonPValue) {
         double[] statistic = new double[variables * variables];
         BLAS.dgemm(BLAS.Trans.NoTrans, BLAS.Trans.Trans, variables, variables, observations,
@@ -286,7 +320,7 @@ public final class Correlation {
                 pValue[column * variables + row] = pValue[offset];
             }
         }
-        return new MatrixResult(statistic, pValue, variables);
+        return new Matrix(statistic, pValue, variables);
     }
 
     private static NormalizedMatrix normalizedColumns(double[] data, int observations, int variables, boolean rank,
@@ -349,15 +383,15 @@ public final class Correlation {
         return true;
     }
 
-    private static Result pearsonChecked(double[] left, double[] right, int length, Alternative alternative) {
+    private static Correlation pearsonChecked(double[] left, double[] right, int length, Alternative alternative) {
         if (length == 2) {
-            if (left[0] == left[1] || right[0] == right[1]) return new Result(Double.NaN, Double.NaN);
+            if (left[0] == left[1] || right[0] == right[1]) return new Correlation(Double.NaN, Double.NaN);
             double product = (left[1] - left[0]) * (right[1] - right[0]);
-            return new Result(Math.copySign(1.0, product), 1.0);
+            return new Correlation(Math.copySign(1.0, product), 1.0);
         }
         double statistic = pearsonStatistic(left, right, length);
-        if (Double.isNaN(statistic)) return new Result(Double.NaN, Double.NaN);
-        return new Result(statistic, pearsonPValue(statistic, length, alternative));
+        if (Double.isNaN(statistic)) return new Correlation(Double.NaN, Double.NaN);
+        return new Correlation(statistic, pearsonPValue(statistic, length, alternative));
     }
 
     private static double pearsonStatistic(double[] left, double[] right, int length) {
@@ -411,7 +445,7 @@ public final class Correlation {
         };
     }
 
-    private static Result kendallChecked(double[] left, double[] right, int length, KendallVariant variant,
+    private static Correlation kendallChecked(double[] left, double[] right, int length, KendallVariant variant,
                                          KendallMethod method, Alternative alternative, Scratch scratch) {
         scratch.prepareOrder(length);
         if (scratch.rightRank == null || scratch.rightRank.length < length) scratch.rightRank = new int[length];
@@ -423,7 +457,7 @@ public final class Correlation {
         TieStats leftTies = rankTieStats(left, order, length, null);
         long totalPairs = ((long) length * (length - 1)) / 2;
         if (leftTies.pairCount == totalPairs || rightTies.pairCount == totalPairs) {
-            return new Result(Double.NaN, Double.NaN);
+            return new Correlation(Double.NaN, Double.NaN);
         }
 
         long jointTies = jointTieCount(left, order, scratch.rightRank, length);
@@ -458,7 +492,7 @@ public final class Correlation {
         double pValue = resolved == KendallMethod.EXACT
                 ? kendallExactPValue(length, totalPairs - discordant, alternative, scratch)
                 : kendallAsymptoticPValue(length, concordantMinusDiscordant, leftTies, rightTies, alternative);
-        return new Result(statistic, pValue);
+        return new Correlation(statistic, pValue);
     }
 
     private static double kendallAsymptoticPValue(int length, long concordantMinusDiscordant,
@@ -642,22 +676,34 @@ public final class Correlation {
 
     private static PairedData pairedData(double[] left, double[] right, MissingPolicy missing, Scratch scratch) {
         if (left.length != right.length) throw new IllegalArgumentException("inputs must have the same length");
-        if (left.length < 2) throw new IllegalArgumentException("inputs must have length at least 2");
-        MissingPolicy policy = missing == null ? MissingPolicy.RAISE : missing;
-        return switch (policy) {
+        return pairedData(left, right, 0, left.length, missing, scratch);
+    }
+
+    private static PairedData pairedData(double[] left, double[] right, int offset, int length,
+                                         MissingPolicy missing, Scratch scratch) {
+        if (length < 2) throw new IllegalArgumentException("inputs must have length at least 2");
+        if (offset < 0 || offset > Math.min(left.length, right.length) - length) {
+            throw new IllegalArgumentException("window must fit both inputs");
+        }
+        switch (missingPolicy(missing)) {
             case RAISE -> {
-                checkFinite(left, "left");
-                checkFinite(right, "right");
-                yield new PairedData(left, right, left.length);
+                checkFinite(left, offset, length, "left");
+                checkFinite(right, offset, length, "right");
             }
             case DROP -> {
-                scratch.preparePair(left.length);
-                int count = dropMissing(left, 0, right, 0, 1, left.length, scratch);
-                yield new PairedData(scratch.left, scratch.right, count);
+                scratch.preparePair(length);
+                int count = dropMissing(left, offset, right, offset, 1, length, scratch);
+                return new PairedData(scratch.left, scratch.right, count);
             }
-            case NONE -> new PairedData(left, right, left.length);
+            case NONE -> {
+            }
             case CONSERVATIVE -> throw new IllegalArgumentException("CONSERVATIVE missing policy is not supported for correlations");
-        };
+        }
+        if (offset == 0) return new PairedData(left, right, length);
+        scratch.preparePair(length);
+        System.arraycopy(left, offset, scratch.left, 0, length);
+        System.arraycopy(right, offset, scratch.right, 0, length);
+        return new PairedData(scratch.left, scratch.right, length);
     }
 
     private static int dropMissing(double[] left, int x, double[] right, int y, int stride, int length, Scratch scratch) {
@@ -673,8 +719,8 @@ public final class Correlation {
         return count;
     }
 
-    private static void checkFinite(double[] values, String name) {
-        if (VectorOps.hasInf(values)) throw new IllegalArgumentException(name + " contains NaN or infinite values");
+    private static void checkFinite(double[] values, int offset, int length, String name) {
+        if (VectorOps.hasInf(values, offset, length)) throw new IllegalArgumentException(name + " contains NaN or infinite values");
     }
 
     private static void checkMatrix(double[] data, int observations, int variables) {
@@ -688,7 +734,7 @@ public final class Correlation {
     private static void checkMatrixMissingPolicy(double[] data, MissingPolicy missing) {
         MissingPolicy policy = missingPolicy(missing);
         switch (policy) {
-            case RAISE -> checkFinite(data, "data");
+            case RAISE -> checkFinite(data, 0, data.length, "data");
             case DROP, NONE -> {
             }
             case CONSERVATIVE -> throw new IllegalArgumentException("CONSERVATIVE missing policy is not supported for correlations");

@@ -22,6 +22,7 @@ class DistributionBatchParityTest {
             new ExponentialDistribution(1.5), new FlatNormalDistribution(),
             new GammaDistribution(0.5, 2.0), new GammaDistribution(1.0, 2.0),
             new GammaDistribution(200.0, 1.0), new GeometricDistribution(0.3),
+            new HyperexponentialDistribution(new double[]{0, 0.2, 0.8}, new double[]{1, 2, 3}),
             new GeometricDistribution(1.0), new InverseGammaDistribution(200.0, 200.0),
             new LaplaceDistribution(0.5, 1.3), new LogisticDistribution(),
             new LogNormalDistribution(0.5, 1.3), new NormalDistribution(-0.5, 1.3),
@@ -34,7 +35,7 @@ class DistributionBatchParityTest {
     @MethodSource("overrides")
     void stridedBatchMatchesScalarIncludingFirstFailure(Distribution distribution) {
         for (Metric metric : Metric.values()) {
-            double[] probes = metric == Metric.QUANTILE
+            double[] probes = metric == Metric.QUANTILE || metric == Metric.QUANTILE_UPPER_TAIL
                 ? new double[]{-1, 0, 0.25, 1, 2, Double.NaN}
                 : new double[]{Double.NEGATIVE_INFINITY, -1000, -1, -0.0, 0, 0.25, 1, 2, 5, 200,
                     Double.POSITIVE_INFINITY, Double.NaN};
@@ -78,6 +79,9 @@ class DistributionBatchParityTest {
                     case CDF -> d.cdf(x);
                     case CCDF -> d.ccdf(x);
                     case QUANTILE -> d.quantile(x);
+                    case QUANTILE_UPPER_TAIL -> d.quantileUpperTail(x);
+                    case LOG_CDF -> d.logCdf(x);
+                    case LOG_CCDF -> d.logCcdf(x);
                 };
             }
         } catch (RuntimeException e) {
@@ -87,6 +91,34 @@ class DistributionBatchParityTest {
         }
         d.batch(metric, input, 1, 2, 3, actual, 1);
         assertArrayEquals(expected, actual, context);
+    }
+
+    @ParameterizedTest
+    @MethodSource("overrides")
+    void invalidLayoutFailsBeforeWriting(Distribution d) {
+        double[] x = {0.5, 0.5, 0.5};
+        double[] out = {-1, -2, -3};
+        for (Metric metric : Metric.values()) {
+            assertThrows(IllegalArgumentException.class, () -> d.batch(metric, x, 0, 1, -1, out, 0));
+            assertThrows(IndexOutOfBoundsException.class, () -> d.batch(metric, x, 0, 1, 3, out, 1));
+            assertThrows(IndexOutOfBoundsException.class, () -> d.batch(metric, x, 2, Integer.MAX_VALUE, 3, out, 0));
+            assertThrows(IndexOutOfBoundsException.class, () -> d.batch(metric, x, 1, -1, 3, out, 0));
+            assertArrayEquals(new double[]{-1, -2, -3}, out);
+        }
+    }
+
+    @Test
+    void supportsInPlaceReverseAndBroadcastTailQueries() {
+        var d = new NormalDistribution();
+        double[] x = {40, -40};
+        double[] out = new double[2];
+        d.batch(Metric.LOG_CDF, x, 1, -1, 2, out, 0);
+        d.batch(Metric.LOG_CCDF, x, x);
+        assertArrayEquals(x, out);
+        assertEquals(-804.6084420137538, x[0], 2e-13);
+        d.batch(Metric.QUANTILE_UPPER_TAIL, new double[]{1e-100}, 0, 0, 2, out, 0);
+        assertEquals(d.quantileUpperTail(1e-100), out[0]);
+        assertEquals(out[0], out[1]);
     }
 
     @Test

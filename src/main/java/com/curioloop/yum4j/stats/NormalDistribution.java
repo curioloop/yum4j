@@ -135,6 +135,7 @@ public value record NormalDistribution(double mean, double standardDeviation) im
                         double[] x, int xOff, int xStride, int n,
                         double[] out, int outOff) {
         if (n == 0) return;
+        Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
         final double mu = mean;
         final double sigma = standardDeviation;
         switch (metric) {
@@ -170,7 +171,7 @@ public value record NormalDistribution(double mean, double standardDeviation) im
     }
 
     private static double standardQuantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.NEGATIVE_INFINITY;
         }
@@ -181,7 +182,7 @@ public value record NormalDistribution(double mean, double standardDeviation) im
     }
 
     private static double standardUpperTailQuantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             return Double.POSITIVE_INFINITY;
         }
@@ -189,13 +190,5 @@ public value record NormalDistribution(double mean, double standardDeviation) im
             return Double.NEGATIVE_INFINITY;
         }
         return Normal.invUpperTail(probability);
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException(
-                "probability must be in [0, 1]: " + probability
-            );
-        }
     }
 }

@@ -230,7 +230,7 @@ public final class CategoricalDistribution implements DiscreteDistribution {
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
+        Distributions.validateProbability(probability);
         if (probability == 0.0) {
             // Find the smallest index with non-zero probability.
             for (int i = 0; i < probs.length; i++) {
@@ -288,6 +288,7 @@ public final class CategoricalDistribution implements DiscreteDistribution {
                             double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
+            Distributions.checkBatch(x, xOff, xStride, n, out, outOff);
             final double[] lp = logProbs();
             final int K = lp.length;
             for (int i = 0; i < n; i++) {
@@ -342,11 +343,5 @@ public final class CategoricalDistribution implements DiscreteDistribution {
 
     private static boolean isIntegralPoint(double x) {
         return x >= Integer.MIN_VALUE && x <= Integer.MAX_VALUE && x == Math.rint(x);
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
     }
 }
