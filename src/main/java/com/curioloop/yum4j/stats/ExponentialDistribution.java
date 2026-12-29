@@ -33,7 +33,13 @@ public value record ExponentialDistribution(double lambda) implements Continuous
         if (x == Double.POSITIVE_INFINITY) {
             return 0.0;
         }
-        return lambda * Math.exp(-lambda * x);
+        return density(x, lambda);
+    }
+
+    private static double density(double x, double lambda) {
+        double decay = Math.exp(-lambda * x);
+        return decay < Double.MIN_NORMAL && lambda > 1.0
+            ? Math.exp(Math.log(lambda) - lambda * x) : lambda * decay;
     }
 
     @Override
@@ -52,6 +58,18 @@ public value record ExponentialDistribution(double lambda) implements Continuous
             return 0.0;
         }
         return Math.exp(-lambda * x);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return -lambda * x;
+    }
+
+    @Override
+    public double hazard(double x) {
+        validateX(x);
+        return lambda;
     }
 
     @Override
@@ -166,11 +184,8 @@ public value record ExponentialDistribution(double lambda) implements Continuous
             case PDF -> {
                 for (int i = 0; i < n; i++) {
                     double xi = x[xOff + i * xStride];
-                    if (!(xi >= 0.0) || xi == Double.POSITIVE_INFINITY) {
-                        out[outOff + i] = 0.0;
-                        continue;
-                    }
-                    out[outOff + i] = lam * Math.exp(-lam * xi);
+                    validateX(xi);
+                    out[outOff + i] = density(xi, lam);
                 }
             }
             default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);

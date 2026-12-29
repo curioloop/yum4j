@@ -10,6 +10,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class FisherFDistributionTest {
 
     @Test
+    void retainsSmallBetaCoordinateInBothDirections() {
+        var f = new FisherFDistribution(2, 2);
+        for (double q : new double[]{1e-20, 1e-100, 1e-300}) {
+            double x = 1.0 / q;
+            assertEquals(q, f.ccdf(x), 2 * Math.ulp(q));
+            assertEquals(x, f.quantileUpperTail(q), 2 * Math.ulp(x));
+            assertEquals(q, f.cdf(q), 2 * Math.ulp(q));
+            assertEquals(q, f.quantile(q), 2 * Math.ulp(q));
+        }
+        var asymmetric = new FisherFDistribution(2, 1);
+        assertEquals(1e-100, asymmetric.ccdf(5e199), 1e-114);
+        assertEquals(1e-300, asymmetric.pdf(5e199), 1e-314);
+        assertEquals(5e199, asymmetric.quantileUpperTail(1e-100), 1e187);
+    }
+
+    @Test
     void accessorsMatchBoostRangeAndSupport() {
         FisherFDistribution distribution = new FisherFDistribution(8.0, 10.0);
 

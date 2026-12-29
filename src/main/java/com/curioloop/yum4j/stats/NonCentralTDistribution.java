@@ -80,7 +80,8 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
         if (nonCentrality == 0.0) {
             return StudentsTDistribution.quantileKernel(degreesOfFreedom, probability);
         }
-        return StatisticsQuantileSupport.continuousQuantile(this, probability, initialQuantileGuess(probability));
+        Double2 seed = quantileSeed(probability, false);
+        return StatisticsQuantileSupport.continuousQuantile(this, probability, seed._1(), false, seed._2());
     }
 
     @Override
@@ -95,7 +96,8 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
         if (nonCentrality == 0.0) {
             return StudentsTDistribution.quantileUpperTailKernel(degreesOfFreedom, probability);
         }
-        return StatisticsQuantileSupport.continuousUpperTailQuantile(this, probability, initialUpperTailQuantileGuess(probability));
+        Double2 seed = quantileSeed(probability, true);
+        return StatisticsQuantileSupport.continuousQuantile(this, probability, seed._1(), true, seed._2());
     }
 
     public double mode() {
@@ -158,38 +160,28 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
         return kurtosisExcess() + 3.0;
     }
 
-    private double initialQuantileGuess(double probability) {
+    private Double2 quantileSeed(double probability, boolean complement) {
+        double guess;
+        double step = Double.NaN;
         if (useNormalApproximation()) {
-            return shiftedNormalQuantile(nonCentrality, probability);
+            guess = complement ? shiftedNormalQuantileUpperTail(nonCentrality, probability)
+                               : shiftedNormalQuantile(nonCentrality, probability);
+        } else {
+            guess = 0.0;
+            if (degreesOfFreedom > 3.0) {
+                double mean = meanUnchecked(degreesOfFreedom, nonCentrality);
+                double variance = varianceFromMean(degreesOfFreedom, nonCentrality, mean);
+                double scale = Math.sqrt(Math.max(variance, Double.MIN_NORMAL));
+                guess = complement ? scaledNormalQuantileUpperTail(mean, scale, probability)
+                                   : scaledNormalQuantile(mean, scale, probability);
+                step = Math.sqrt(variance);
+            } else if (degreesOfFreedom <= 2.0) {
+                // The generic bracket falls back to unit scale when variance is undefined.
+                step = 1.0;
+            }
+            guess = resolveInitialQuantileGuess(probability, guess, complement);
         }
-        return resolveInitialQuantileGuess(probability, approximateQuantileGuess(probability), false);
-    }
-
-    private double initialUpperTailQuantileGuess(double probability) {
-        if (useNormalApproximation()) {
-            return shiftedNormalQuantileUpperTail(nonCentrality, probability);
-        }
-        return resolveInitialQuantileGuess(probability, approximateUpperTailQuantileGuess(probability), true);
-    }
-
-    private double approximateQuantileGuess(double probability) {
-        if (degreesOfFreedom <= 3.0) {
-            return 0.0;
-        }
-        double mean = meanUnchecked(degreesOfFreedom, nonCentrality);
-        double variance = varianceUnchecked(degreesOfFreedom, nonCentrality);
-        double standardDeviation = Math.sqrt(Math.max(variance, Double.MIN_NORMAL));
-        return scaledNormalQuantile(mean, standardDeviation, probability);
-    }
-
-    private double approximateUpperTailQuantileGuess(double probability) {
-        if (degreesOfFreedom <= 3.0) {
-            return 0.0;
-        }
-        double mean = meanUnchecked(degreesOfFreedom, nonCentrality);
-        double variance = varianceUnchecked(degreesOfFreedom, nonCentrality);
-        double standardDeviation = Math.sqrt(Math.max(variance, Double.MIN_NORMAL));
-        return scaledNormalQuantileUpperTail(mean, standardDeviation, probability);
+        return new Double2(guess, step);
     }
 
     private double resolveInitialQuantileGuess(double probability, double guess, boolean complement) {
@@ -435,7 +427,7 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
         double hypergeometricArgument = delta * delta * t * t / (2.0 * (t * t + v));
         double summit = (Math.sqrt(hypergeometricArgument * (4.0 * a + hypergeometricArgument)) + hypergeometricArgument) / 2.0;
         if (summit < 40.0) {
-            return nonCentralTPdfHypergeometric(t, v, delta);
+            return nonCentralTPdfHypergeometric(t, v, delta, hypergeometricArgument);
         }
 
         boolean reflected = false;
@@ -461,8 +453,7 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
         return result;
     }
 
-    private static double nonCentralTPdfHypergeometric(double x, double v, double mu) {
-        double argument = mu * mu * x * x / (2.0 * (x * x + v));
+    private static double nonCentralTPdfHypergeometric(double x, double v, double mu, double argument) {
         double a = Hypergeometric.oneFOne((v + 1.0) / 2.0, 0.5, argument);
         double b = Hypergeometric.oneFOne(v / 2.0 + 1.0, 1.5, argument);
         b *= Gamma.tgammaDeltaRatio(v / 2.0 + 1.0, -0.5);
@@ -608,9 +599,11 @@ public value record NonCentralTDistribution(double degreesOfFreedom, double nonC
         if (delta == 0.0) {
             return v / (v - 2.0);
         }
-        double result = ((delta * delta + 1.0) * v) / (v - 2.0);
-        double mean = meanUnchecked(v, delta);
-        return result - mean * mean;
+        return varianceFromMean(v, delta, meanUnchecked(v, delta));
+    }
+
+    private static double varianceFromMean(double v, double delta, double mean) {
+        return ((delta * delta + 1.0) * v) / (v - 2.0) - mean * mean;
     }
 
     private static double skewnessUnchecked(double v, double delta) {

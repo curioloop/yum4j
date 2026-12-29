@@ -13,6 +13,29 @@ class GammaTest {
     private static final double EULER_MASCHERONI = 0.5772156649015329;
 
     @Test
+    void fixedShapeDerivativeAllowsInPlaceEvaluation() {
+        double[] x = {0, Double.MIN_VALUE, 0.3, 1, 40, Double.POSITIVE_INFINITY};
+        for (double a : new double[]{0.5, 1, 1.5, 12, 40}) {
+            double[] out = x.clone();
+            Gamma.gammaPDerivative(a, out, out);
+            for (int i = 0; i < x.length; i++) {
+                assertEquals(Gamma.gammaPDerivative(a, x[i]), out[i]);
+            }
+        }
+        assertThrows(IllegalArgumentException.class, () -> Gamma.gammaPDerivative(1, x, new double[1]));
+    }
+
+    @Test
+    void scaledDerivativeRecoversUnderflowBeforeDivision() {
+        double[] out = new double[2];
+        Gamma.gammaPDerivative(1, 1e-300, new double[]{0, -1, 8e-298}, 0, 2, 2, out, 0);
+        assertEquals(1.0 / 1e-300, out[0]);
+        double expected = Math.exp(-800 - Math.log(1e-300));
+        assertEquals(expected, out[1], expected * 2e-13);
+        assertThrows(IllegalArgumentException.class, () -> Gamma.gammaPDerivative(1, 1, 0));
+    }
+
+    @Test
     void digammaMatchesKnownConstants() {
         assertEquals(-EULER_MASCHERONI, Gamma.digamma(1.0), 5.0e-15);
         assertEquals(-EULER_MASCHERONI - 2.0 * Math.log(2.0), Gamma.digamma(0.5), 5.0e-15);

@@ -34,8 +34,8 @@ public value record RayleighDistribution(double sigma) implements ContinuousDist
         if (x == Double.POSITIVE_INFINITY) {
             return 0.0;
         }
-        double sigmaSquared = sigma * sigma;
-        return x * Math.exp(-(x * x) / (2.0 * sigmaSquared)) / sigmaSquared;
+        double z = x / sigma;
+        return Double.isInfinite(z) ? 0.0 : z * Math.exp(-0.5 * z * z) / sigma;
     }
 
     /**
@@ -53,28 +53,30 @@ public value record RayleighDistribution(double sigma) implements ContinuousDist
         if (x == 0.0) {
             return Double.NEGATIVE_INFINITY;
         }
-        double sigmaSquared = sigma * sigma;
-        return Math.log(x) - (x * x) / (2.0 * sigmaSquared) - 2.0 * Math.log(sigma);
+        return Math.log(x) + logCcdf(x) - 2.0 * Math.log(sigma);
     }
 
     @Override
     public double cdf(double x) {
-        validateX(x);
-        if (x == Double.POSITIVE_INFINITY) {
-            return 1.0;
-        }
-        double sigmaSquared = sigma * sigma;
-        return -Math.expm1(-(x * x) / (2.0 * sigmaSquared));
+        return -Math.expm1(logCcdf(x));
     }
 
     @Override
     public double ccdf(double x) {
+        return Math.exp(logCcdf(x));
+    }
+
+    @Override
+    public double logCcdf(double x) {
         validateX(x);
-        if (x == Double.POSITIVE_INFINITY) {
-            return 0.0;
-        }
-        double sigmaSquared = sigma * sigma;
-        return Math.exp(-(x * x) / (2.0 * sigmaSquared));
+        double z = x / sigma;
+        return -0.5 * z * z;
+    }
+
+    @Override
+    public double hazard(double x) {
+        validateX(x);
+        return (x / sigma) / sigma;
     }
 
     @Override

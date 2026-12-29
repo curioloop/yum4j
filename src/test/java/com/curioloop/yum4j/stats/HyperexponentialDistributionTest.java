@@ -4,17 +4,32 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class HyperexponentialDistributionTest {
 
     @Test
+    void reusesPhaseArraysWithoutErasingSmallWeights() {
+        double[] weights = {1, 1e-20};
+        double[] rates = {2, 1};
+        var distribution = new HyperexponentialDistribution(weights, rates);
+        assertSame(rates, distribution.rates());
+        assertSame(weights, distribution.probabilities());
+        assertEquals(2.0, distribution.pdf(0.0));
+        assertEquals(1e-20, distribution.probabilities()[1]);
+        assertEquals(Math.log(1e-20) - 1000, distribution.logCcdf(1000), 1e-12);
+    }
+
+    @Test
     void constructorNormalizesWeightsAndExposesBoostStyleAccessors() {
+        double[] weights = {2.0, 1.0};
         HyperexponentialDistribution distribution = new HyperexponentialDistribution(
-            new double[]{2.0, 1.0},
+            weights,
             new double[]{1.0, 3.0}
         );
 
+        assertArrayEquals(new double[]{2.0, 1.0}, weights);
         assertArrayEquals(new double[]{2.0 / 3.0, 1.0 / 3.0}, distribution.probabilities(), 1.0e-15);
         assertArrayEquals(new double[]{1.0, 3.0}, distribution.rates(), 0.0);
         assertEquals(2, distribution.numPhases());

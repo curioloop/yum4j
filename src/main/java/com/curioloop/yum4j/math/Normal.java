@@ -478,6 +478,11 @@ public final class Normal {
         return x > 0.0 ? Math.log1p(-ccdf(x)) : Math.log(cdf(x));
     }
 
+    /** Standard normal survival probability divided by its density, without tail underflow. */
+    public static double millsRatio(double x) {
+        return x >= INV_SQRT2 ? scaledNormalTail(x) / INV_SQRT_2PI : ccdf(x) / pdf(x);
+    }
+
     /**
      * Error function.
      *

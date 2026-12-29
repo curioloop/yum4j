@@ -43,7 +43,7 @@ public value record ParetoDistribution(double scale, double shape) implements Co
         if (x == Double.POSITIVE_INFINITY || x < scale) {
             return Double.NEGATIVE_INFINITY;
         }
-        return Math.log(shape) + shape * Math.log(scale / x) - Math.log(x);
+        return Math.log(shape) + logCcdf(x) - Math.log(x);
     }
 
     @Override
@@ -55,7 +55,7 @@ public value record ParetoDistribution(double scale, double shape) implements Co
         if (x == Double.POSITIVE_INFINITY) {
             return 1.0;
         }
-        return -Math.expm1(shape * Math.log(scale / x));
+        return -Math.expm1(logCcdf(x));
     }
 
     @Override
@@ -67,7 +67,15 @@ public value record ParetoDistribution(double scale, double shape) implements Co
         if (x == Double.POSITIVE_INFINITY) {
             return 0.0;
         }
-        return Math.exp(shape * Math.log(scale / x));
+        return Math.exp(logCcdf(x));
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        if (x <= scale) return 0.0;
+        double ratio = scale / x;
+        return shape * (ratio < Double.MIN_NORMAL ? Math.log(scale) - Math.log(x) : Math.log(ratio));
     }
 
     @Override

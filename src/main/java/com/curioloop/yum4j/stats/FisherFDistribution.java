@@ -3,7 +3,6 @@ package com.curioloop.yum4j.stats;
 import com.curioloop.yum4j.math.Double2;
 
 import com.curioloop.yum4j.math.Beta;
-import com.curioloop.yum4j.math.Gamma;
 
 /**
  * Boost-style Fisher F distribution object with unified PDF/CDF/quantile access.
@@ -12,14 +11,14 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
     implements ContinuousDistribution {
 
     public FisherFDistribution {
-        if (!(degreesOfFreedom1 > 0.0) || Double.isNaN(degreesOfFreedom1)) {
+        if (!(degreesOfFreedom1 > 0.0) || !Double.isFinite(degreesOfFreedom1)) {
             throw new IllegalArgumentException(
-                "degreesOfFreedom1 must be greater than 0.0: " + degreesOfFreedom1
+                "degreesOfFreedom1 must be finite and greater than 0.0: " + degreesOfFreedom1
             );
         }
-        if (!(degreesOfFreedom2 > 0.0) || Double.isNaN(degreesOfFreedom2)) {
+        if (!(degreesOfFreedom2 > 0.0) || !Double.isFinite(degreesOfFreedom2)) {
             throw new IllegalArgumentException(
-                "degreesOfFreedom2 must be greater than 0.0: " + degreesOfFreedom2
+                "degreesOfFreedom2 must be finite and greater than 0.0: " + degreesOfFreedom2
             );
         }
     }
@@ -49,9 +48,17 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
             return Double.POSITIVE_INFINITY;
         }
 
-        double y = betaTransform(x);
-        return Beta.ibetaDerivative(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, y)
-            * betaTransformDerivative(x);
+        double ratio = degreesOfFreedom2 / degreesOfFreedom1;
+        boolean swap = x > ratio;
+        double t = swap ? ratio / x : x / ratio;
+        double y = t / (1.0 + t);
+        double density = swap
+            ? Beta.ibetaDerivative(0.5 * degreesOfFreedom2, 0.5 * degreesOfFreedom1, y)
+            : Beta.ibetaDerivative(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, y);
+        // |dy/dx| = y(1-y)/x. Do not square x in the far right tail.
+        double result = swap ? (density * y / (1.0 + t)) / x
+            : density / (1.0 + t) / (1.0 + t) / ratio;
+        return result > 0.0 && Double.isFinite(result) ? result : Math.exp(logPdf(x));
     }
 
     /**
@@ -80,12 +87,11 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
         }
         double half1 = 0.5 * degreesOfFreedom1;
         double half2 = 0.5 * degreesOfFreedom2;
-        double ratio = degreesOfFreedom1 / degreesOfFreedom2;
-        double logBeta = Gamma.lgamma(half1) + Gamma.lgamma(half2) - Gamma.lgamma(half1 + half2);
-        return half1 * Math.log(ratio)
-            + (half1 - 1.0) * Math.log(x)
-            - (half1 + half2) * Math.log1p(ratio * x)
-            - logBeta;
+        double logX = Math.log(x);
+        double logOdds = logX + (Math.log(degreesOfFreedom1) - Math.log(degreesOfFreedom2));
+        double correction = Math.log1p(Math.exp(-Math.abs(logOdds)));
+        return (logOdds > 0.0 ? -half2 : half1) * logOdds
+            - (half1 + half2) * correction - logX - Beta.logBeta(half1, half2);
     }
 
     public double cdf(double x) {
@@ -93,7 +99,7 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
         if (Double.isInfinite(x)) {
             return 1.0;
         }
-        return Beta.ibeta(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, betaTransform(x));
+        return probability(x, false, false);
     }
 
     public double ccdf(double x) {
@@ -101,7 +107,30 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
         if (Double.isInfinite(x)) {
             return 0.0;
         }
-        return Beta.ibetac(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, betaTransform(x));
+        return probability(x, true, false);
+    }
+
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return probability(x, false, true);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return probability(x, true, true);
+    }
+
+    private double probability(double x, boolean upper, boolean log) {
+        double ratio = degreesOfFreedom2 / degreesOfFreedom1;
+        boolean swap = x > ratio;
+        double t = swap ? ratio / x : x / ratio;
+        double y = t / (1.0 + t);
+        double a = 0.5 * (swap ? degreesOfFreedom2 : degreesOfFreedom1);
+        double b = 0.5 * (swap ? degreesOfFreedom1 : degreesOfFreedom2);
+        if (log) return swap == upper ? Beta.logIbeta(a, b, y) : Beta.logIbetac(a, b, y);
+        return swap == upper ? Beta.ibeta(a, b, y) : Beta.ibetac(a, b, y);
     }
 
     public double quantile(double probability) {
@@ -112,7 +141,7 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
         if (probability == 1.0) {
             return Double.POSITIVE_INFINITY;
         }
-        return inverseBetaTransform(Beta.ibetaInv(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, probability));
+        return inverseBetaTransform(Beta.ibetaInvComplement(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, probability));
     }
 
     public double quantileUpperTail(double probability) {
@@ -123,7 +152,7 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
         if (probability == 0.0) {
             return Double.POSITIVE_INFINITY;
         }
-        return inverseBetaTransform(Beta.ibetacInv(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, probability));
+        return inverseBetaTransform(Beta.ibetacInvComplement(0.5 * degreesOfFreedom1, 0.5 * degreesOfFreedom2, probability));
     }
 
     public double mode() {
@@ -192,25 +221,8 @@ public value record FisherFDistribution(double degreesOfFreedom1, double degrees
         return numerator / denominator;
     }
 
-    private double betaTransform(double x) {
-        double ratio = degreesOfFreedom2 / degreesOfFreedom1;
-        return x / (x + ratio);
-    }
-
-    private double betaTransformDerivative(double x) {
-        double ratio = degreesOfFreedom2 / degreesOfFreedom1;
-        double denominator = x + ratio;
-        return ratio / (denominator * denominator);
-    }
-
-    private double inverseBetaTransform(double y) {
-        if (y == 0.0) {
-            return 0.0;
-        }
-        if (y == 1.0) {
-            return Double.POSITIVE_INFINITY;
-        }
-        return (degreesOfFreedom2 / degreesOfFreedom1) * y / (1.0 - y);
+    private double inverseBetaTransform(Double2 coordinates) {
+        return (degreesOfFreedom2 / degreesOfFreedom1) * coordinates._1() / coordinates._2();
     }
 
     private static void validateX(double x) {

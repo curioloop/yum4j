@@ -76,7 +76,6 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
         double[] sk0 = crossProduct(rkt, r0t, rows, equations, equations, 1.0 / rows);
         double[] s00 = crossProduct(r0t, r0t, rows, equations, equations, 1.0 / rows);
         double[] sig = sigMatrix(sk0, s00, equations);
-        symmetrize(sig, equations);
         symmetrize(skk, equations);
 
         EigenResult eig = generalizedEigen(sig, skk, equations);
@@ -87,11 +86,12 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
         double[] maxEigenStatistic = new double[equations];
         double[] traceCriticalValues = new double[equations * 3];
         double[] maxEigenCriticalValues = new double[equations * 3];
-        for (int rank = 0; rank < equations; rank++) {
-            double trace = 0.0;
-            for (int index = rank; index < equations; index++) trace += Math.log(1.0 - eig.eigenvalues[index]);
+        double trace = 0.0;
+        for (int rank = equations - 1; rank >= 0; rank--) {
+            double logTail = Math.log1p(-eig.eigenvalues[rank]);
+            trace += logTail;
             traceStatistic[rank] = -rows * trace;
-            maxEigenStatistic[rank] = -rows * Math.log(1.0 - eig.eigenvalues[rank]);
+            maxEigenStatistic[rank] = -rows * logTail;
             System.arraycopy(JohansenCriticalValues.trace(equations - rank, detOrder), 0,
                     traceCriticalValues, rank * 3, 3);
             System.arraycopy(JohansenCriticalValues.maxEigen(equations - rank, detOrder), 0,
@@ -187,9 +187,19 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
     }
 
     private static double[] sigMatrix(double[] sk0, double[] s00, int size) {
-        double[] s00Inverse = Decomposer.lu(s00.clone(), size).inverse(null);
-        double[] temp = multiply(sk0, s00Inverse, size, size, size);
-        return multiplyTransposeRight(temp, sk0, size, size, size);
+        // S00 = L L^T; overwrite Sk0 with Y = Sk0 L^-T, then reuse L's storage for Y Y^T.
+        var factor = Decomposer.cholesky(s00, size);
+        if (!factor.ok() || !(factor.cond() <= 1e16)) {
+            throw new ArithmeticException("Johansen residual covariance is singular or ill-conditioned");
+        }
+        BLAS.dtrsm(BLAS.Side.Right, BLAS.Uplo.Lower, BLAS.Trans.Trans, BLAS.Diag.NonUnit,
+                size, size, 1.0, s00, 0, size, sk0, 0, size);
+        BLAS.dsyrk(BLAS.Uplo.Lower, BLAS.Trans.NoTrans, size, size, 1.0,
+                sk0, 0, size, 0.0, s00, 0, size);
+        for (int i = 0; i < size; i++) {
+            for (int j = 0; j < i; j++) s00[j * size + i] = s00[i * size + j];
+        }
+        return s00;
     }
 
     private static EigenResult generalizedEigen(double[] sig, double[] skk, int size) {
@@ -275,20 +285,6 @@ public record Johansen(double[] rkt, double[] r0t, int rows, int equations,
         double[] out = new double[leftColumns * rightColumns];
         BLAS.dgemm(BLAS.Trans.Trans, BLAS.Trans.NoTrans, leftColumns, rightColumns, rows,
                 scale, left, 0, leftColumns, right, 0, rightColumns, 0.0, out, 0, rightColumns);
-        return out;
-    }
-
-    private static double[] multiply(double[] left, double[] right, int rows, int shared, int columns) {
-        double[] out = new double[rows * columns];
-        BLAS.dgemm(BLAS.Trans.NoTrans, BLAS.Trans.NoTrans, rows, columns, shared,
-                1.0, left, 0, shared, right, 0, columns, 0.0, out, 0, columns);
-        return out;
-    }
-
-    private static double[] multiplyTransposeRight(double[] left, double[] right, int rows, int shared, int rightRows) {
-        double[] out = new double[rows * rightRows];
-        BLAS.dgemm(BLAS.Trans.NoTrans, BLAS.Trans.Trans, rows, rightRows, shared,
-                1.0, left, 0, shared, right, 0, shared, 0.0, out, 0, rightRows);
         return out;
     }
 

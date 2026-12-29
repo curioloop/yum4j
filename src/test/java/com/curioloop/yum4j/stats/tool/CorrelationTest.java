@@ -14,6 +14,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CorrelationTest {
 
+    @Test
+    void pearsonIsInvariantToScaleAndOffsetEvenWhenTheNormOverflows() {
+        double hi = 1e308, lo = Double.MIN_VALUE;
+        double[] a = {hi, -hi, hi, -hi};
+        double[] b = {-lo, lo, -lo, lo};
+        double[] c = {hi, Math.nextUp(hi), hi, Math.nextUp(hi)};
+        assertEquals(1.0, Correlation.pearson(a, a).statistic());
+        assertEquals(-1.0, Correlation.pearson(a, b).statistic());
+        assertEquals(1.0, Correlation.pearson(b, c).statistic());
+        double[] matrix = {a[0], b[0], c[0], a[1], b[1], c[1], a[2], b[2], c[2], a[3], b[3], c[3]};
+        var result = Correlation.pearson(matrix, 4, 3);
+        assertEquals(-1.0, result.statistic(0, 1));
+        assertEquals(1.0, result.statistic(1, 2));
+    }
+
     private static final double[] WILKINSON_X = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0};
     private static final double[] WILKINSON_BIG = {99999991.0, 99999992.0, 99999993.0, 99999994.0, 99999995.0, 99999996.0, 99999997.0, 99999998.0, 99999999.0};
     private static final double[] WILKINSON_LITTLE = {0.99999991, 0.99999992, 0.99999993, 0.99999994, 0.99999995, 0.99999996, 0.99999997, 0.99999998, 0.99999999};
@@ -178,6 +193,55 @@ class CorrelationTest {
                 new double[]{2.0, 3.0, 4.0}, new double[]{2.4, 3.4, 3.4});
         assertEquals(expected.statistic(), actual.statistic(), 0.0);
         assertEquals(expected.pValue(), actual.pValue(), 0.0);
+    }
+
+    @Test
+    void rankScratchReusesSortTreeAndExactCountsAcrossLengths() {
+        var scratch = new Correlation.Scratch();
+        var alt = Correlation.Alternative.TWO_SIDED;
+        var variant = Correlation.KendallVariant.B;
+        var exact = Correlation.KendallMethod.EXACT;
+        double[] x = new double[35], y = new double[35];
+        for (int i = 0; i < x.length; i += 5) {
+            System.arraycopy(a(12, 2, 1, 12, 2), 0, x, i, 5);
+            System.arraycopy(a(1, 4, 7, 1, 0), 0, y, i, 5);
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            assertEquals(-0.47140452079103173, Correlation.kendall(x, y, variant,
+                    Correlation.KendallMethod.AUTO, alt, MissingPolicy.RAISE, scratch).statistic(), 2e-14);
+            assertThrows(IllegalArgumentException.class, () ->
+                    Correlation.kendall(x, y, variant, exact, alt, MissingPolicy.RAISE, scratch));
+            assertEquals(0.7726190476190477, Correlation.kendall(a(5, 2, 1, 3, 6, 4, 7),
+                    a(5, 2, 6, 3, 1, 7, 4), variant, exact, alt, MissingPolicy.RAISE, scratch).pValue(), 1e-14);
+            double[] signed = a(-1, -0.0, Double.NaN, +0.0, 1);
+            double[] other = a(2, 1, 0, 4, 3);
+            assertEquals(0.6, Correlation.spearman(signed, other, alt, MissingPolicy.DROP, scratch).statistic(), 1e-15);
+            assertEquals(0.75, Correlation.kendall(signed, other, variant, exact, alt,
+                    MissingPolicy.DROP, scratch).pValue(), 1e-15);
+        }
+    }
+
+    @Test
+    void rankMatrixScratchRecomputesFinitePairsAndPreservesPreviousResults() {
+        var scratch = new Correlation.Scratch();
+        var alt = Correlation.Alternative.TWO_SIDED;
+        var complete = Correlation.spearman(a(1, 4, 2, 3, 3, 2, 4, 1), 4, 2, alt, MissingPolicy.RAISE, scratch);
+        double[] data = {
+                1, 4, Double.NaN,
+                2, 2, 3,
+                3, 2, 1,
+                4, Double.POSITIVE_INFINITY, 2,
+                5, 1, 4
+        };
+        var rho = Correlation.spearman(data, 5, 3, alt, MissingPolicy.DROP, scratch);
+        var tau = Correlation.kendall(data, 5, 3, alt, MissingPolicy.DROP, scratch);
+        assertEquals(Correlation.spearman(a(1, 2, 3, 5), a(4, 2, 2, 1)).statistic(), rho.statistic(0, 1));
+        assertEquals(Correlation.kendall(a(2, 3, 4, 5), a(3, 1, 2, 4)).pValue(), tau.pValue(0, 2));
+        assertEquals(Correlation.spearman(a(2, 2, 1), a(3, 1, 4)).statistic(), rho.statistic(1, 2));
+        assertEquals(Correlation.kendall(a(2, 2, 1), a(3, 1, 4)).statistic(), tau.statistic(1, 2));
+        var smaller = Correlation.spearman(a(1, 1, 2, 1, 3, 1), 3, 2, alt, MissingPolicy.RAISE, scratch);
+        assertTrue(Double.isNaN(smaller.statistic(0, 1)));
+        assertEquals(-1.0, complete.statistic(0, 1));
     }
 
     @Test

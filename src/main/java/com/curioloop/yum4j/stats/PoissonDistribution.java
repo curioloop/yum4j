@@ -12,10 +12,16 @@ import java.util.random.RandomGenerator;
 public value record PoissonDistribution(double lambda, double logLambda) implements DiscreteDistribution {
 
     public PoissonDistribution(double lambda) {
+        this(lambda, Math.log(lambda));
+    }
+
+    public PoissonDistribution {
         if (!(lambda > 0.0) || !Double.isFinite(lambda)) {
             throw new IllegalArgumentException("lambda must be finite and greater than 0.0: " + lambda);
         }
-        this(lambda, Math.log(lambda));
+        if (logLambda != Math.log(lambda)) {
+            throw new IllegalArgumentException("logLambda must equal log(lambda): " + logLambda);
+        }
     }
 
     @Override
@@ -63,6 +69,20 @@ public value record PoissonDistribution(double lambda, double logLambda) impleme
         return ccdfAt((long) Math.floor(x));
     }
 
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        if (x < 0.0) return Double.NEGATIVE_INFINITY;
+        return Double.isInfinite(x) ? 0.0 : Gamma.logGammaQ(Math.floor(x) + 1.0, lambda);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        if (x < 0.0) return 0.0;
+        return Double.isInfinite(x) ? Double.NEGATIVE_INFINITY : Gamma.logGammaP(Math.floor(x) + 1.0, lambda);
+    }
+
     public double quantile(double probability) {
         validateProbability(probability);
         if (probability == 0.0) {
@@ -71,7 +91,7 @@ public value record PoissonDistribution(double lambda, double logLambda) impleme
         if (probability == 1.0) {
             throw quantileOverflow("quantile", probability);
         }
-        return quantileCount(probability);
+        return StatisticsQuantileSupport.discreteQuantile(this, probability);
     }
 
     public double quantileUpperTail(double probability) {
@@ -82,7 +102,7 @@ public value record PoissonDistribution(double lambda, double logLambda) impleme
         if (probability == 1.0) {
             return 0.0;
         }
-        return quantile(1.0 - probability);
+        return StatisticsQuantileSupport.discreteUpperTailQuantile(this, probability);
     }
 
     public double mode() {
@@ -111,27 +131,6 @@ public value record PoissonDistribution(double lambda, double logLambda) impleme
 
     public double kurtosisExcess() {
         return 1.0 / lambda;
-    }
-
-    private long quantileCount(double probability) {
-        long lower = 0L;
-        long upper = Math.max(1L, (long) Math.ceil(lambda));
-        while (cdfAt(upper) < probability) {
-            if (upper >= Long.MAX_VALUE / 2L) {
-                return Long.MAX_VALUE;
-            }
-            upper *= 2L;
-        }
-
-        while (lower < upper) {
-            long midpoint = lower + (upper - lower) / 2L;
-            if (cdfAt(midpoint) >= probability) {
-                upper = midpoint;
-            } else {
-                lower = midpoint + 1L;
-            }
-        }
-        return lower;
     }
 
     private double cdfAt(long k) {

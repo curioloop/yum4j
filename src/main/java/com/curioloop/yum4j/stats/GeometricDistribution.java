@@ -53,7 +53,7 @@ public value record GeometricDistribution(double successFraction) implements Dis
         if (Double.isInfinite(x)) {
             return successFraction == 0.0 ? 0.0 : 1.0;
         }
-        long k = (long) Math.floor(x);
+        double k = Math.floor(x);
         if (successFraction == 0.0) {
             return 0.0;
         }
@@ -72,11 +72,27 @@ public value record GeometricDistribution(double successFraction) implements Dis
         if (Double.isInfinite(x)) {
             return successFraction == 0.0 ? 1.0 : 0.0;
         }
-        long k = (long) Math.floor(x);
+        double k = Math.floor(x);
         if (successFraction == 0.0) {
             return 1.0;
         }
+        double failure = 1.0 - successFraction;
+        if (k == 0L) {
+            return failure;
+        }
+        // Preserve exact jumps for dyadic failures without rounding a tiny
+        // success probability out of the base.
+        if (1.0 - failure == successFraction) {
+            return Math.pow(failure, k + 1.0);
+        }
         return Math.exp(Math.log1p(-successFraction) * (k + 1.0));
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        if (x < 0.0 || successFraction == 0.0) return 0.0;
+        return (Math.floor(x) + 1.0) * Math.log1p(-successFraction);
     }
 
     @Override
@@ -88,13 +104,10 @@ public value record GeometricDistribution(double successFraction) implements Dis
         if (probability == 0.0) {
             return 0.0;
         }
-        if (probability <= successFraction) {
-            return 0.0;
-        }
         if (successFraction == 0.0) {
             return Double.POSITIVE_INFINITY;
         }
-        return StatisticsQuantileSupport.discreteQuantile(this, probability);
+        return inverse(probability, false);
     }
 
     @Override
@@ -106,13 +119,37 @@ public value record GeometricDistribution(double successFraction) implements Dis
         if (probability == 0.0) {
             throw quantileOverflow("quantileUpperTail", probability);
         }
-        if (probability >= 1.0 - successFraction) {
-            return 0.0;
-        }
         if (successFraction == 0.0) {
             return Double.POSITIVE_INFINITY;
         }
-        return StatisticsQuantileSupport.discreteUpperTailQuantile(this, probability);
+        return inverse(probability, true);
+    }
+
+    private double inverse(double probability, boolean upper) {
+        if (successFraction == 1.0) return 0.0;
+        double logTail = upper ? Math.log(probability) : Math.log1p(-probability);
+        double count = logTail / Math.log1p(-successFraction);
+        if (!Double.isFinite(count)) return Double.POSITIVE_INFINITY;
+        // Roundoff can place an exact jump on either side of an integer.
+        // Above 2^53, move to the adjacent representable count instead.
+        double k = Math.max(0.0, Math.ceil(count) - 1.0);
+        // Away from an integer, rounding either logarithm cannot change the count.
+        if (Math.abs(count - Math.rint(count)) > 8.0 * Math.ulp(count)) return k;
+        while (!reached(k, probability, upper, logTail)) {
+            k = Math.max(k + 1.0, Math.nextUp(k));
+        }
+        while (k > 0.0) {
+            double previous = Math.min(k - 1.0, Math.nextDown(k));
+            if (!reached(previous, probability, upper, logTail)) break;
+            k = previous;
+        }
+        return k;
+    }
+
+    private boolean reached(double k, double probability, boolean upper, double logTail) {
+        // A subnormal survival probability can be constant across many counts.
+        return upper && probability < Double.MIN_NORMAL ? logCcdf(k) <= logTail
+            : StatisticsQuantileSupport.reached(this, k, probability, upper);
     }
 
     public double mode() {

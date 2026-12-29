@@ -38,7 +38,13 @@ public value record LogNormalDistribution(double location, double scale) impleme
             return 0.0;
         }
         double z = (Math.log(x) - location) / scale;
-        return Normal.pdf(z) / (scale * x);
+        double denominator = scale * x;
+        double density = Normal.pdf(z);
+        if (denominator < Double.MIN_NORMAL || Double.isInfinite(denominator)
+            || (density < Double.MIN_NORMAL && denominator < 1.0)) {
+            return Math.exp(logPdf(x));
+        }
+        return density / denominator;
     }
 
     @Override
@@ -63,6 +69,18 @@ public value record LogNormalDistribution(double location, double scale) impleme
             return 0.0;
         }
         return Normal.ccdf((Math.log(x) - location) / scale);
+    }
+
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return Normal.logCdf((Math.log(x) - location) / scale);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return Normal.logCdf((location - Math.log(x)) / scale);
     }
 
     @Override
@@ -185,7 +203,6 @@ public value record LogNormalDistribution(double location, double scale) impleme
             case LOG_PDF -> {
                 final double mu = location;
                 final double s = scale;
-                final double invScale = 1.0 / s;
                 final double logNormaliser = LOG_INV_SQRT_2PI - Math.log(s);
                 for (int i = 0; i < n; i++) {
                     double xi = x[xOff + i * xStride];
@@ -194,23 +211,13 @@ public value record LogNormalDistribution(double location, double scale) impleme
                         continue;
                     }
                     double logX = Math.log(xi);
-                    double z = (logX - mu) * invScale;
+                    double z = (logX - mu) / s;
                     out[outOff + i] = logNormaliser - 0.5 * z * z - logX;
                 }
             }
             case PDF -> {
-                final double mu = location;
-                final double sigma = scale;
-                final double invSigma = 1.0 / sigma;
-                final double normaliser = 1.0 / (sigma * Math.sqrt(2.0 * Math.PI));
                 for (int i = 0; i < n; i++) {
-                    double xi = x[xOff + i * xStride];
-                    if (xi > 0.0) {
-                        double z = (Math.log(xi) - mu) * invSigma;
-                        out[outOff + i] = normaliser / xi * Math.exp(-0.5 * z * z);
-                    } else {
-                        out[outOff + i] = 0.0;
-                    }
+                    out[outOff + i] = pdf(x[xOff + i * xStride]);
                 }
             }
             default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);

@@ -56,7 +56,8 @@ public value record BernoulliDistribution(double successProbability) implements 
     @Override
     public double quantileUpperTail(double probability) {
         validateProbability(probability);
-        return probability <= 1.0 - successProbability ? 1.0 : 0.0;
+        // S(0) = p and S(1) = 0. Equality selects the smaller outcome.
+        return probability >= successProbability ? 0.0 : 1.0;
     }
 
     public double mode() {

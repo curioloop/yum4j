@@ -16,11 +16,11 @@ public value record GammaDistribution(double shape, double scale) implements Con
     }
 
     public GammaDistribution {
-        if (!(shape > 0.0) || Double.isNaN(shape)) {
-            throw new IllegalArgumentException("shape must be greater than 0.0: " + shape);
+        if (!(shape > 0.0) || !Double.isFinite(shape)) {
+            throw new IllegalArgumentException("shape must be finite and greater than 0.0: " + shape);
         }
-        if (!(scale > 0.0) || Double.isNaN(scale)) {
-            throw new IllegalArgumentException("scale must be greater than 0.0: " + scale);
+        if (!(scale > 0.0) || !Double.isFinite(scale)) {
+            throw new IllegalArgumentException("scale must be finite and greater than 0.0: " + scale);
         }
     }
 
@@ -35,11 +35,7 @@ public value record GammaDistribution(double shape, double scale) implements Con
     }
 
     public double pdf(double x) {
-        validateX(x);
-        if (Double.isInfinite(x)) {
-            return 0.0;
-        }
-        return Gamma.gammaPDerivative(shape, x / scale) / scale;
+        return Gamma.gammaPDerivative(shape, x, scale);
     }
 
     public double cdf(double x) {
@@ -56,6 +52,18 @@ public value record GammaDistribution(double shape, double scale) implements Con
             return 0.0;
         }
         return Gamma.gammaQ(shape, x / scale);
+    }
+
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return Gamma.logGammaP(shape, x / scale);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return Gamma.logGammaQ(shape, x / scale);
     }
 
     public double quantile(double probability) {
@@ -114,53 +122,47 @@ public value record GammaDistribution(double shape, double scale) implements Con
     // ---- Batch overrides --------------------------------------
 
     /**
-     * Direct-formula log-pdf. Returns {@link Double#NEGATIVE_INFINITY}
-     * for {@code x <= 0}; caches the invariant
-     * {@code -lgamma(shape) - shape*log(scale)} locally so the batch
-     * form hoists it.
+     * Direct-formula log-pdf, using the limiting density at zero.
      */
     @Override
     public double logPdf(double x) {
+        if (!(x > 0.0 && Double.isFinite(x))) return boundaryLogPdf(x);
+        double logConst = -Gamma.lgamma(shape) - shape * Math.log(scale);
+        return (shape - 1.0) * Math.log(x) - x / scale + logConst;
+    }
+
+    private double boundaryLogPdf(double x) {
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
         }
-        if (!(x > 0.0)) {
-            return Double.NEGATIVE_INFINITY;
+        if (x == 0.0) {
+            if (shape == 1.0) return -Math.log(scale);
+            return shape < 1.0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY;
         }
-        double logConst = -Gamma.lgamma(shape) - shape * Math.log(scale);
-        return (shape - 1.0) * Math.log(x) - x / scale + logConst;
+        return Double.NEGATIVE_INFINITY;
     }
 
     @Override
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n,
                             double[] out, int outOff) {
         if (n == 0) return;
-        final double shapeM1 = shape - 1.0;
-        final double invScale = 1.0 / scale;
-        switch (metric) {
-            case LOG_PDF -> {
-                double logConst = -Gamma.lgamma(shape) - shape * Math.log(scale);
-                for (int i = 0; i < n; i++) {
-                    double v = x[xOff + i * xStride];
-                    if (v > 0.0) {
-                        out[outOff + i] = shapeM1 * Math.log(v) - v * invScale + logConst;
-                    } else {
-                        out[outOff + i] = Double.NEGATIVE_INFINITY;
-                    }
-                }
+        if (metric == Metric.PDF) {
+            Gamma.gammaPDerivative(shape, scale, x, xOff, xStride, n, out, outOff);
+        } else if (metric == Metric.CDF) {
+            Gamma.gammaP(shape, scale, x, xOff, xStride, n, out, outOff);
+        } else if (metric == Metric.CCDF) {
+            Gamma.gammaQ(shape, scale, x, xOff, xStride, n, out, outOff);
+        } else if (metric == Metric.LOG_PDF) {
+            double logConst = -Gamma.lgamma(shape) - shape * Math.log(scale);
+            double shapeM1 = shape - 1.0;
+            for (int i = 0; i < n; i++) {
+                double v = x[xOff + i * xStride];
+                out[outOff + i] = v > 0.0 && Double.isFinite(v)
+                    ? shapeM1 * Math.log(v) - v / scale + logConst
+                    : boundaryLogPdf(v);
             }
-            case PDF -> {
-                double pdfConst = Math.exp(-Gamma.lgamma(shape)) / Math.pow(scale, shape);
-                for (int i = 0; i < n; i++) {
-                    double v = x[xOff + i * xStride];
-                    if (v > 0.0) {
-                        out[outOff + i] = pdfConst * Math.pow(v, shapeM1) * Math.exp(-v * invScale);
-                    } else {
-                        out[outOff + i] = 0.0;
-                    }
-                }
-            }
-            default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);
+        } else {
+            ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);
         }
     }
 

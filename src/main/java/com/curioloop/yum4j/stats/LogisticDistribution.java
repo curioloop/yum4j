@@ -34,7 +34,8 @@ public value record LogisticDistribution(double location, double scale) implemen
         }
         double expTerm = Math.exp(-Math.abs((x - location) / scale));
         double denominator = 1.0 + expTerm;
-        return expTerm / (scale * denominator * denominator);
+        return expTerm < Double.MIN_NORMAL && scale < 1.0
+            ? Math.exp(logPdf(x)) : expTerm / (denominator * denominator) / scale;
     }
 
     @Override
@@ -59,6 +60,22 @@ public value record LogisticDistribution(double location, double scale) implemen
             return 0.0;
         }
         return logisticSigmoid((location - x) / scale);
+    }
+
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return logSigmoid((x - location) / scale);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return logSigmoid((location - x) / scale);
+    }
+
+    private static double logSigmoid(double z) {
+        return Math.min(z, 0.0) - Math.log1p(Math.exp(-Math.abs(z)));
     }
 
     @Override
@@ -181,7 +198,6 @@ public value record LogisticDistribution(double location, double scale) implemen
             case LOG_PDF -> {
                 final double mu = location;
                 final double s = scale;
-                final double invScale = 1.0 / s;
                 final double negLogScale = -Math.log(s);
                 for (int i = 0; i < n; i++) {
                     double xi = x[xOff + i * xStride];
@@ -189,20 +205,14 @@ public value record LogisticDistribution(double location, double scale) implemen
                         out[outOff + i] = Double.NEGATIVE_INFINITY;
                         continue;
                     }
-                    double z = (xi - mu) * invScale;
+                    double z = (xi - mu) / s;
                     double absZ = Math.abs(z);
                     out[outOff + i] = negLogScale - absZ - 2.0 * Math.log1p(Math.exp(-absZ));
                 }
             }
             case PDF -> {
-                final double mu = location;
-                final double s = scale;
-                final double invS = 1.0 / s;
                 for (int i = 0; i < n; i++) {
-                    double z = (x[xOff + i * xStride] - mu) * invS;
-                    double ez = Math.exp(-z);
-                    double denom = 1.0 + ez;
-                    out[outOff + i] = invS * ez / (denom * denom);
+                    out[outOff + i] = pdf(x[xOff + i * xStride]);
                 }
             }
             default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);

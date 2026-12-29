@@ -584,13 +584,33 @@ public final class Gamma {
     /** Evaluates P for a fixed shape, sharing log Gamma(a) across the batch. Allows in-place output. */
     public static void gammaP(double a, double[] x, double[] out) {
         Commons.checkOutput(x, out);
+        gammaP(a, 1.0, x, 0, 1, x.length, out, 0);
+    }
+
+    /** Evaluates P(a, x / scale) on strided inputs for a fixed shape. */
+    public static void gammaP(double a, double scale, double[] x, int xOff, int xStride, int n,
+                              double[] out, int outOff) {
+        gammaBatch(a, scale, x, xOff, xStride, n, out, outOff, false);
+    }
+
+    /** Evaluates Q(a, x / scale) on strided inputs for a fixed shape. */
+    public static void gammaQ(double a, double scale, double[] x, int xOff, int xStride, int n,
+                              double[] out, int outOff) {
+        gammaBatch(a, scale, x, xOff, xStride, n, out, outOff, true);
+    }
+
+    private static void gammaBatch(double a, double scale, double[] x, int xOff, int xStride, int n,
+                                   double[] out, int outOff, boolean upper) {
         validateShape(a);
-        double logGamma = lgammaPositive(a);
-        for (int i = 0; i < x.length; i++) {
-            double t = x[i];
+        validateScale(scale);
+        double logGamma = a < 12.0 ? lgammaPositive(a) : Double.NaN;
+        for (int i = 0; i < n; i++) {
+            double t = x[xOff + i * xStride];
             validateArguments(a, t);
-            out[i] = t == 0.0 ? 0.0 : Double.isInfinite(t) ? 1.0
-                    : incompleteImp(a, t, false, true, false, logGamma)._1();
+            t /= scale;
+            if (t == 0.0) out[outOff + i] = upper ? 1.0 : 0.0;
+            else if (Double.isInfinite(t)) out[outOff + i] = upper ? 0.0 : 1.0;
+            else out[outOff + i] = incompleteImp(a, t, upper, true, false, logGamma)._1();
         }
     }
 
@@ -619,6 +639,26 @@ public final class Gamma {
         }
 
         return incomplete(a, x, true, true);
+    }
+
+    /** Logarithm of P, retaining the series prefactor when P underflows. */
+    public static double logGammaP(double a, double x) {
+        double p = gammaP(a, x);
+        if (p > 0.5) return Math.log1p(-gammaQ(a, x));
+        if (p < Double.MIN_NORMAL && x > 0.0 && x < a) {
+            return logRegularizedPrefix(a, x) + Math.log(lowerSeries(a, x) / a);
+        }
+        return Math.log(p);
+    }
+
+    /** Logarithm of Q, retaining the fraction prefactor when Q underflows. */
+    public static double logGammaQ(double a, double x) {
+        double q = gammaQ(a, x);
+        if (q > 0.5) return Math.log1p(-gammaP(a, x));
+        if (q < Double.MIN_NORMAL && x >= Math.max(a, 1.0) && Double.isFinite(x)) {
+            return logRegularizedPrefix(a, x) + Math.log(upperFraction(a, x));
+        }
+        return Math.log(q);
     }
 
     /**
@@ -744,7 +784,56 @@ public final class Gamma {
         return gammaPDerivativeUnchecked(a, x);
     }
 
+    /** Evaluates dP(a, x)/dx for a fixed shape. Allows in-place output. */
+    public static void gammaPDerivative(double a, double[] x, double[] out) {
+        Commons.checkOutput(x, out);
+        gammaPDerivative(a, 1.0, x, 0, 1, x.length, out, 0);
+    }
+
+    /** Returns dP(a, x / scale)/dx, including the chain-rule factor 1 / scale. */
+    public static double gammaPDerivative(double a, double x, double scale) {
+        validateArguments(a, x);
+        validateScale(scale);
+        return scaledPDerivative(a, x, scale, Double.NaN);
+    }
+
+    /** Evaluates dP(a, x / scale)/dx on strided inputs, writing n consecutive results. */
+    public static void gammaPDerivative(double a, double scale, double[] x, int xOff, int xStride,
+                                        int n, double[] out, int outOff) {
+        validateShape(a);
+        validateScale(scale);
+        double logGamma = a < 12.0 ? lgammaPositive(a) : Double.NaN;
+        for (int i = 0; i < n; i++) {
+            double t = x[xOff + i * xStride];
+            validateArguments(a, t);
+            out[outOff + i] = scaledPDerivative(a, t, scale, logGamma);
+        }
+    }
+
+    private static void validateScale(double scale) {
+        if (!(scale > 0.0) || !Double.isFinite(scale)) {
+            throw new IllegalArgumentException("scale must be finite and positive: " + scale);
+        }
+    }
+
+    private static double scaledPDerivative(double a, double x, double scale, double logGamma) {
+        if (scale == 1.0) return gammaPDerivativeUnchecked(a, x, logGamma);
+        double t = x / scale;
+        if (Double.isInfinite(t)) return 0.0;
+        // Scaling can underflow either the argument or the unscaled derivative.
+        if (x == 0.0 || t >= Double.MIN_NORMAL) {
+            double derivative = gammaPDerivativeUnchecked(a, t, logGamma);
+            if (scale >= 1.0 || derivative >= Double.MIN_NORMAL || x == 0.0) return derivative / scale;
+        }
+        double lg = Double.isNaN(logGamma) ? lgammaPositive(a) : logGamma;
+        return Math.exp((a - 1.0) * Math.log(x) - t + (-lg - a * Math.log(scale)));
+    }
+
     private static double gammaPDerivativeUnchecked(double a, double x) {
+        return gammaPDerivativeUnchecked(a, x, Double.NaN);
+    }
+
+    private static double gammaPDerivativeUnchecked(double a, double x, double logGamma) {
         if (x == 0.0) {
             if (a > 1.0) {
                 return 0.0;
@@ -755,7 +844,7 @@ public final class Gamma {
             return Double.POSITIVE_INFINITY;
         }
 
-        return derivativeFromPrefix(a, x, regularizedIncompletePrefix(a, x));
+        return derivativeFromPrefix(a, x, regularizedIncompletePrefix(a, x, logGamma));
     }
 
     private static double derivativeFromPrefix(double a, double x, double prefix) {
@@ -1010,7 +1099,8 @@ public final class Gamma {
             complement = !complement;
         }
 
-        return RootIterators.halleyIterate(new RootIterators.HalleyEquation(Gamma::gammaInverseRoot, a, 0, probability, complement),
+        double logGamma = a < 12.0 ? lgammaPositive(a) : Double.NaN;
+        return RootIterators.halleyIterate(new RootIterators.HalleyEquation(Gamma::gammaInverseRoot, a, logGamma, probability, complement),
             guess,
             0.0,
             Double.MAX_VALUE,
@@ -1219,8 +1309,8 @@ public final class Gamma {
         return sum;
     }
 
-    private static Double3 gammaInverseRoot(double a, double unused, double target, boolean invert, double x) {
-        Double2 valueAndDerivative = incompleteWithDerivative(a, x, invert, true);
+    private static Double3 gammaInverseRoot(double a, double logGamma, double target, boolean invert, double x) {
+        Double2 valueAndDerivative = incompleteImp(a, x, invert, true, true, logGamma);
         double functionValue = valueAndDerivative._1() - target;
         double firstDerivative = valueAndDerivative._2();
         double secondDerivative = firstDerivative;
@@ -1247,10 +1337,6 @@ public final class Gamma {
 
     private static double incomplete(double a, double x, boolean complement, boolean regularized) {
         return incompleteImp(a, x, complement, regularized, false, Double.NaN)._1();
-    }
-
-    private static Double2 incompleteWithDerivative(double a, double x, boolean complement, boolean regularized) {
-        return incompleteImp(a, x, complement, regularized, true, Double.NaN);
     }
 
     private static Double2 incompleteImp(double a, double x, boolean complement, boolean regularized,
@@ -1599,6 +1685,7 @@ public final class Gamma {
 
     private static double gammaDeviance(double a, double x) {
         double sigma = (x - a) / a;
+        if (x / a == 0.0 && x > 0.0) return Math.fma(a, Math.log(x) - Math.log(a), a - x);
         return Math.abs(sigma) <= 0.5 ? a * log1pmx(sigma) : Math.fma(a, Math.log(x / a), a - x);
     }
 

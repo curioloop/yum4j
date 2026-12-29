@@ -190,6 +190,12 @@ class StatsmodelsTsaStattoolsPortTest {
         assertThrows(IllegalArgumentException.class, () -> GrangerCausality.test(dependent, causing, 1));
     }
 
+    @Test
+    void johansenRejectsSingularResidualCovariance() {
+        double[] duplicated = {1, 1, 2, 2, 4, 4, 3, 3, 6, 6, 8, 8};
+        assertThrows(ArithmeticException.class, () -> Johansen.test(duplicated, 6, 2, -1, 0));
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("johansenCases")
     void johansenMatchesStatsmodelsMatlabCases(JohansenCase testCase) {

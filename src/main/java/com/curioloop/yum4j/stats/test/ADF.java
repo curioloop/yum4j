@@ -20,6 +20,8 @@ import static com.curioloop.yum4j.linalg.Regressor.Opts.PINV;
  */
 public record ADF(double statistic, double pValue, int usedLag, int nObs, Double3 critValues, double icBest) {
 
+    private static final double T_CUTOFF = 1.6448536269514722;
+
     public enum AutoLag {
         AIC,
         BIC,
@@ -86,6 +88,17 @@ public record ADF(double statistic, double pValue, int usedLag, int nObs, Double
 
     private static AutoLagSelection selectLag(double[] y, double[] x, int n, int k, int startLag,
                                               int maxLag, AutoLag method) {
+        double[] augmented = new double[n * (k + 1)];
+        for (int i = 0; i < n; i++) {
+            System.arraycopy(x, i * k, augmented, i * (k + 1), k);
+            augmented[i * (k + 1) + k] = y[i];
+        }
+        NestedQr qr = NestedQr.factor(augmented, n, k);
+        if (qr != null) {
+            AutoLagSelection selection = selectNested(qr, startLag, method);
+            if (selection != null) return selection;
+        }
+
         double best = Double.POSITIVE_INFINITY;
         int bestColumns = startLag;
         int maxColumns = startLag + maxLag;
@@ -98,7 +111,7 @@ public record ADF(double statistic, double pValue, int usedLag, int nObs, Double
                 var ols = Regressor.ols(y, candidate, n, columns, pool, PINV, INFERENCE);
                 selected = Math.abs(ols.tStatistics()[columns - 1]);
                 bestColumns = columns;
-                if (selected >= 1.6448536269514722) break;
+                if (selected >= T_CUTOFF) break;
             }
             return new AutoLagSelection(selected, bestColumns);
         }
@@ -110,6 +123,32 @@ public record ADF(double statistic, double pValue, int usedLag, int nObs, Double
                 best = ic;
                 bestColumns = columns;
             }
+        }
+        return new AutoLagSelection(best, bestColumns);
+    }
+
+    private static AutoLagSelection selectNested(NestedQr qr, int startLag, AutoLag method) {
+        int n = qr.rows();
+        double ssr = qr.ssr(qr.columns());
+        double penalty = method == AutoLag.AIC ? 2.0 : Math.log(n);
+        double best = Double.POSITIVE_INFINITY;
+        int bestColumns = startLag;
+        for (int columns = qr.columns(); columns >= startLag; columns--) {
+            double z = qr.projection(columns - 1);
+            if (method == AutoLag.T_STAT) {
+                // For the last coefficient R[j,j] cancels in |beta[j] / se[j]|.
+                double t = Math.abs(z) / Math.sqrt(ssr / (n - columns));
+                if (!Double.isFinite(t) || Math.abs(t - T_CUTOFF) < 1e-10) return null;
+                if (t >= T_CUTOFF || columns == startLag) return new AutoLagSelection(t, columns);
+            } else {
+                double ic = -2.0 * NestedQr.logLike(n, ssr) + penalty * columns;
+                if (Math.abs(ic - best) <= 32 * Math.ulp(ic)) return null;
+                if (ic < best) {
+                    best = ic;
+                    bestColumns = columns;
+                }
+            }
+            ssr = Math.fma(z, z, ssr);
         }
         return new AutoLagSelection(best, bestColumns);
     }

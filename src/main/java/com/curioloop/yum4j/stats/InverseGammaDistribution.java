@@ -35,10 +35,11 @@ public value record InverseGammaDistribution(double shape, double scale) impleme
             return 0.0;
         }
         double scaled = scale / x;
-        if (scaled < Double.MIN_NORMAL) {
-            return 0.0;
-        }
-        return Gamma.gammaPDerivative(shape, scaled) * scale / (x * x);
+        if (Double.isInfinite(scaled)) return 0.0;
+        if (scaled < Double.MIN_NORMAL) return Math.exp(logPdf(x));
+        // Form the Jacobian without squaring x, which may overflow or underflow.
+        double prefix = Gamma.gammaPDerivative(shape, scaled) * scaled;
+        return prefix < Double.MIN_NORMAL && x < 1.0 ? Math.exp(logPdf(x)) : prefix / x;
     }
 
     @Override
@@ -63,6 +64,18 @@ public value record InverseGammaDistribution(double shape, double scale) impleme
             return 0.0;
         }
         return Gamma.gammaP(shape, scale / x);
+    }
+
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return x == 0.0 ? Double.NEGATIVE_INFINITY : Gamma.logGammaQ(shape, scale / x);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return x == 0.0 ? 0.0 : Gamma.logGammaP(shape, scale / x);
     }
 
     @Override
@@ -140,13 +153,16 @@ public value record InverseGammaDistribution(double shape, double scale) impleme
      */
     @Override
     public double logPdf(double x) {
+        return logPdf(x, shape * Math.log(scale) - Gamma.lgamma(shape));
+    }
+
+    private double logPdf(double x, double logConst) {
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
         }
         if (!(x > 0.0)) {
             return Double.NEGATIVE_INFINITY;
         }
-        double logConst = shape * Math.log(scale) - Gamma.lgamma(shape);
         return logConst - (shape + 1.0) * Math.log(x) - scale / x;
     }
 
@@ -157,27 +173,8 @@ public value record InverseGammaDistribution(double shape, double scale) impleme
         switch (metric) {
             case LOG_PDF -> {
                 double logConst = shape * Math.log(scale) - Gamma.lgamma(shape);
-                double shapeP1 = shape + 1.0;
                 for (int i = 0; i < n; i++) {
-                    double v = x[xOff + i * xStride];
-                    if (v > 0.0) {
-                        out[outOff + i] = logConst - shapeP1 * Math.log(v) - scale / v;
-                    } else {
-                        out[outOff + i] = Double.NEGATIVE_INFINITY;
-                    }
-                }
-            }
-            case PDF -> {
-                double pdfConst = Math.pow(scale, shape) * Math.exp(-Gamma.lgamma(shape));
-                double negAlphaM1 = -(shape + 1.0);
-                double beta = scale;
-                for (int i = 0; i < n; i++) {
-                    double v = x[xOff + i * xStride];
-                    if (v > 0.0) {
-                        out[outOff + i] = pdfConst * Math.pow(v, negAlphaM1) * Math.exp(-beta / v);
-                    } else {
-                        out[outOff + i] = 0.0;
-                    }
+                    out[outOff + i] = logPdf(x[xOff + i * xStride], logConst);
                 }
             }
             default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);

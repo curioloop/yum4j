@@ -16,6 +16,18 @@ public final class RootIterators {
         void evaluate(double x, double[] evaluation);
     }
 
+    /** Residual and derivative for a parameterized equation with a reusable kernel. */
+    @FunctionalInterface
+    public interface NewtonFunction<T> {
+        Double2 evaluate(T context, double target, double x);
+    }
+
+    private value record NewtonEquation<T>(NewtonFunction<T> kernel, T context, double target) {
+        Double2 evaluate(double x) {
+            return kernel.evaluate(context, target, x);
+        }
+    }
+
     @FunctionalInterface
     public interface SecondOrderFunction {
         void evaluate(double x, double[] evaluation);
@@ -44,21 +56,30 @@ public final class RootIterators {
                                               int bits,
                                               int maxIterations,
                                               String functionName) {
-        return newtonRaphsonIterateInternal(function, guess, lower, upper, bits, maxIterations, functionName);
+        double[] evaluation = new double[2];
+        return newtonRaphsonIterate((callback, target, x) -> {
+            callback.evaluate(x, evaluation);
+            return new Double2(evaluation[0], evaluation[1]);
+        }, function, 0.0, null, guess, lower, upper, bits, maxIterations, functionName);
     }
 
-    private static double newtonRaphsonIterateInternal(FirstOrderFunction function,
-                                                       double guess,
-                                                       double lower,
-                                                       double upper,
-                                                       int bits,
-                                                       int maxIterations,
-                                                       String functionName) {
+    /** Optionally reuse the residual and derivative already evaluated at the clamped guess. */
+    public static <T> double newtonRaphsonIterate(NewtonFunction<T> function,
+                                                  T context,
+                                                  double target,
+                                                  Double2 initialEvaluation,
+                                                  double guess,
+                                                  double lower,
+                                                  double upper,
+                                                  int bits,
+                                                  int maxIterations,
+                                                  String functionName) {
         validateArguments(lower, upper, bits, maxIterations, functionName);
 
         double result = clampGuess(guess, lower, upper);
         return newtonRaphsonIterateLoop(
-            function,
+            new NewtonEquation<>(function, context, target),
+            initialEvaluation,
             result,
             lower,
             upper,
@@ -69,7 +90,8 @@ public final class RootIterators {
         );
     }
 
-    private static double newtonRaphsonIterateLoop(FirstOrderFunction function,
+    private static double newtonRaphsonIterateLoop(NewtonEquation<?> function,
+                                                   Double2 initialEvaluation,
                                                    double result,
                                                    double lower,
                                                    double upper,
@@ -83,14 +105,13 @@ public final class RootIterators {
         double maxRangeF = 0.0;
         double minRangeF = 0.0;
         int count = maxIterations;
-        double[] evaluation = new double[2];
-
         do {
             delta2 = delta1;
             delta1 = delta;
 
-            function.evaluate(result, evaluation);
-            double f0 = evaluation[0];
+            Double2 evaluation = initialEvaluation != null ? initialEvaluation : function.evaluate(result);
+            initialEvaluation = null;
+            double f0 = evaluation._1();
             if (f0 == 0.0) {
                 break;
             }
@@ -362,17 +383,17 @@ public final class RootIterators {
         return Math.copySign(Math.abs(result == 0.0 ? 1.0 : result), delta >= 0.0 ? 1.0 : -1.0);
     }
 
-    private static double resolveNewtonDelta(FirstOrderFunction function,
-                                             double[] evaluation,
+    private static double resolveNewtonDelta(NewtonEquation<?> function,
+                                             Double2 evaluation,
                                              double lastF0,
                                              double f0,
                                              double delta,
                                              double result,
                                              double lower,
                                              double upper) {
-        double f1 = evaluation[1];
+        double f1 = evaluation._2();
         return f1 == 0.0
-            ? handleZeroDerivative(function, evaluation, lastF0, f0, delta, result, lower, upper)
+            ? handleZeroDerivative(function, lastF0, f0, delta, result, lower, upper)
             : f0 / f1;
     }
 
@@ -710,8 +731,7 @@ public final class RootIterators {
         return Math.signum(a) == Math.signum(b);
     }
 
-    private static double handleZeroDerivative(FirstOrderFunction function,
-                                               double[] evaluation,
+    private static double handleZeroDerivative(NewtonEquation<?> function,
                                                double lastF0,
                                                double f0,
                                                double delta,
@@ -722,8 +742,7 @@ public final class RootIterators {
         double adjustedDelta = delta;
         if (previousF0 == 0.0) {
             double guess = result == lower ? upper : lower;
-            function.evaluate(guess, evaluation);
-            previousF0 = evaluation[0];
+            previousF0 = function.evaluate(guess)._1();
             adjustedDelta = guess - result;
         }
         if ((Math.signum(previousF0) * Math.signum(f0)) < 0.0) {

@@ -76,6 +76,18 @@ public value record ChiSquareDistribution(double degreesOfFreedom) implements Co
         return Gamma.gammaQ(0.5 * degreesOfFreedom, 0.5 * x);
     }
 
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return Gamma.logGammaP(0.5 * degreesOfFreedom, 0.5 * x);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return Gamma.logGammaQ(0.5 * degreesOfFreedom, 0.5 * x);
+    }
+
     public double quantile(double probability) {
         validateProbability(probability);
         if (probability == 0.0) {

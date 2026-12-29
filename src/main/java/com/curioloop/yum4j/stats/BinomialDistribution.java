@@ -97,6 +97,24 @@ public final class BinomialDistribution implements DiscreteDistribution {
         return ccdfAt((int) Math.floor(x));
     }
 
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        if (x < 0) return Double.NEGATIVE_INFINITY;
+        if (x >= trials) return 0.0;
+        int k = (int) x;
+        return Beta.logIbetac(k + 1.0, trials - k, successProbability);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        if (x < 0) return 0.0;
+        if (x >= trials) return Double.NEGATIVE_INFINITY;
+        int k = (int) x;
+        return Beta.logIbeta(k + 1.0, trials - k, successProbability);
+    }
+
     public double quantile(double probability) {
         validateProbability(probability);
         if (probability == 0.0 || successProbability == 0.0 || trials == 0) {
@@ -106,22 +124,15 @@ public final class BinomialDistribution implements DiscreteDistribution {
             return trials;
         }
 
-        int lower = 0;
-        int upper = trials;
-        while (lower < upper) {
-            int midpoint = lower + (upper - lower) / 2;
-            if (cdfAt(midpoint) >= probability) {
-                upper = midpoint;
-            } else {
-                lower = midpoint + 1;
-            }
-        }
-        return lower;
+        return StatisticsQuantileSupport.discreteQuantile(this, probability);
     }
 
     public double quantileUpperTail(double probability) {
         validateProbability(probability);
-        return quantile(1.0 - probability);
+        if (successProbability == 0.0) {
+            return 0.0;
+        }
+        return StatisticsQuantileSupport.discreteUpperTailQuantile(this, probability);
     }
 
     public double mode() {
@@ -248,18 +259,20 @@ public final class BinomialDistribution implements DiscreteDistribution {
         }
     }
 
-    /*
-     * Sampling strategy note:
-     * We use the inverse-CDF (BINV) recurrence from Kemp (1981) on the smaller of
-     * p and 1 - p, returning `trials - k` when we worked on 1 - p. This keeps the
-     * expected number of iterations at O(n * min(p, 1 - p)), which is acceptable
-     * for Phase 1. The design document mentions BTPE for large n; that remains
-     * a follow-up optimisation. The parity fixture emits exactly the same algorithm
-     * on the Python side so byte-equal output is guaranteed.
-     */
+    // Invert only when the expected count on the smaller side is small:
+    // otherwise even the initial probability (1-p)^n can underflow.
+    private static final double INVERSION_LIMIT = 30.0;
+
     @Override
     public double sample(RandomGenerator g) {
-        return binvSample(g, trials, successProbability);
+        if (trials == 0 || successProbability == 0.0) return 0;
+        if (successProbability == 1.0) return trials;
+        boolean flip = successProbability > 0.5;
+        double p = flip ? 1.0 - successProbability : successProbability;
+        int k = trials * p < INVERSION_LIMIT
+            ? binvInner(g, trials, Math.log1p(-p), p / (1.0 - p))
+            : Btrd.create(trials, p).draw(g);
+        return flip ? trials - k : k;
     }
 
     @Override
@@ -275,9 +288,16 @@ public final class BinomialDistribution implements DiscreteDistribution {
             for (int i = 0; i < n; i++) out[off + i * stride] = N;
             return;
         }
-        // BINV over min(p, 1 - p) with symmetric reflection.
         final boolean flip = p > 0.5;
         final double q = flip ? 1.0 - p : p;
+        if (N * q >= INVERSION_LIMIT) {
+            Btrd sampler = Btrd.create(N, q);
+            for (int i = 0; i < n; i++) {
+                int k = sampler.draw(g);
+                out[off + i * stride] = flip ? N - k : k;
+            }
+            return;
+        }
         final double logOneMinusQ = Math.log1p(-q);
         final double ratio = q / (1.0 - q);
         for (int i = 0; i < n; i++) {
@@ -286,15 +306,52 @@ public final class BinomialDistribution implements DiscreteDistribution {
         }
     }
 
-    private static int binvSample(RandomGenerator g, int N, double p) {
-        if (N == 0 || p == 0.0) return 0;
-        if (p == 1.0) return N;
-        boolean flip = p > 0.5;
-        double q = flip ? 1.0 - p : p;
-        double logOneMinusQ = Math.log1p(-q);
-        double ratio = q / (1.0 - q);
-        int k = binvInner(g, N, logOneMinusQ, ratio);
-        return flip ? (N - k) : k;
+    /** Hörmann (1993), BTRD: transformed rejection with a central squeeze. */
+    private static value record Btrd(int n, double p, int mode, double a, double b,
+                                    double center, double scale, double squeeze) {
+        static Btrd create(int n, double p) {
+            double sigma = Math.sqrt(n * p * (1.0 - p));
+            double b = 1.15 + 2.53 * sigma;
+            double a = 0.0248 * b + 0.01 * p - 0.0873;
+            return new Btrd(n, p, (int) ((n + 1.0) * p), a, b, n * p + 0.5,
+                sigma * (2.83 + 5.1 / b), 0.92 - 4.2 / b);
+        }
+
+        int draw(RandomGenerator g) {
+            for (;;) {
+                double u = g.nextDouble() - 0.5;
+                double margin = 0.5 - Math.abs(u);
+                if (margin == 0.0) continue;
+                double candidate = Math.floor(center + u * (b + 2.0 * a / margin));
+                if (candidate < 0.0 || candidate > n) continue;
+                int k = (int) candidate;
+                double v = g.nextDouble();
+                if (margin >= 0.07 && v <= squeeze) return k;
+                double jacobian = b + a / (margin * margin);
+                if (Math.log(v * scale / jacobian) <= logModeRatio(k)) return k;
+            }
+        }
+
+        // log(P(k)/P(mode)), grouping the Stirling terms before evaluation
+        // to avoid subtracting log-factorials of order n log(n).
+        private double logModeRatio(int k) {
+            double d = k - mode;
+            double x = k + 1.0;
+            double y = n - k + 1.0;
+            return (mode + 0.5) * Math.log1p(-d / x)
+                + (n - mode + 0.5) * Math.log1p(d / y)
+                + d * Math.log(y * p / (x * (1.0 - p)))
+                + remainder(mode + 1.0) + remainder(n - mode + 1.0)
+                - remainder(x) - remainder(y);
+        }
+
+        private static double remainder(double x) {
+            if (x < 16.0) {
+                return Gamma.lgamma(x) - (x - 0.5) * Math.log(x) + x - 0.5 * Math.log(2.0 * Math.PI);
+            }
+            double t = 1.0 / (x * x);
+            return (1.0 / 12.0 - t * (1.0 / 360.0 - t * (1.0 / 1260.0 - t / 1680.0))) / x;
+        }
     }
 
     /**
@@ -309,6 +366,7 @@ public final class BinomialDistribution implements DiscreteDistribution {
         int k = 0;
         while (u > cdf && k < N) {
             term *= ratio * (N - k) / (k + 1.0);
+            if (cdf + term == cdf) break; // Rounded CDF may plateau just below one.
             cdf += term;
             k++;
         }

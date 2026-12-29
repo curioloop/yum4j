@@ -13,7 +13,7 @@ import java.util.random.RandomGenerator;
  *
  * <ul>
  *   <li><b>Single-point evaluation</b> — {@link #pdf}, {@link #logPdf},
- *       {@link #cdf}, {@link #ccdf}, {@link #quantile}.</li>
+ *       {@link #cdf}, {@link #ccdf}, {@link #logCdf}, {@link #logCcdf}, {@link #quantile}.</li>
  *   <li><b>Batch evaluation</b> — {@link #batch(Metric, double[], int, int, int, double[], int)}
  *       evaluates any metric over a strided array. Distributions
  *       override this to hoist normalising constants out of the loop
@@ -28,7 +28,7 @@ import java.util.random.RandomGenerator;
  *
  * <p>Batch methods use a stride parameter for flexible memory layout:
  * <ul>
- *   <li>{@code collect} reads {@code x[xOff + i * xStride]} and writes
+ *   <li>{@code batch} reads {@code x[xOff + i * xStride]} and writes
  *       {@code out[outOff + i]} (stride-1 output).</li>
  *   <li>{@code sample} writes {@code out[off + i * stride]} — stride
  *       on the output side for filling columns or rows of a matrix.</li>
@@ -93,6 +93,41 @@ public interface Distribution {
     double ccdf(double x);
 
     /**
+     * Logarithm of the CDF. The default uses the smaller tail; distributions
+     * with a log-domain kernel can also resolve probabilities below MIN_VALUE.
+     */
+    default double logCdf(double x) {
+        double p = cdf(x);
+        return p > 0.5 ? Math.log1p(-ccdf(x)) : Math.log(p);
+    }
+
+    /** Logarithm of the survival probability, with the same limits as {@link #logCdf}. */
+    default double logCcdf(double x) {
+        double q = ccdf(x);
+        return q > 0.5 ? Math.log1p(-cdf(x)) : Math.log(q);
+    }
+
+    /** Ratio of density to survival probability. Use log tails before either factor loses precision. */
+    default double hazard(double x) {
+        double survivor = ccdf(x);
+        double density = pdf(x);
+        if (survivor < Double.MIN_NORMAL || density < Double.MIN_NORMAL) {
+            double logSurvivor = logCcdf(x);
+            if (Double.isFinite(logSurvivor)) {
+                double result = Math.exp(logPdf(x) - logSurvivor);
+                if (Double.isInfinite(result)) {
+                    throw new ArithmeticException("Hazard overflow for x=" + x);
+                }
+                return result;
+            }
+        }
+        if (density > survivor * Double.MAX_VALUE) {
+            throw new ArithmeticException("Hazard overflow for x=" + x);
+        }
+        return density == 0.0 ? 0.0 : density / survivor;
+    }
+
+    /**
      * Quantile function (inverse CDF): the smallest {@code x} such that
      * {@code cdf(x) ≥ probability}.
      *
@@ -102,8 +137,8 @@ public interface Distribution {
     double quantile(double probability);
 
     /**
-     * Upper-tail quantile: the largest {@code x} such that
-     * {@code ccdf(x) ≥ probability}.
+     * Upper-tail quantile: for interior probabilities, the smallest
+     * {@code x} such that {@code ccdf(x) ≤ probability}.
      *
      * <p>Equivalent to {@code quantile(1 - probability)} but computed
      * directly for upper-tail precision.
@@ -252,6 +287,9 @@ public interface Distribution {
      * @return a sample from Gamma(shape, 1)
      */
     static double nextGamma(RandomGenerator g, double shape) {
+        if (!(shape > 0.0) || !Double.isFinite(shape)) {
+            throw new IllegalArgumentException("shape must be finite and positive: " + shape);
+        }
         if (shape >= 1.0) {
             return marsagliaTsang(g, shape);
         }
@@ -276,6 +314,9 @@ public interface Distribution {
     static void nextGamma(RandomGenerator g, double shape, int n,
                           double[] out, int off, int stride) {
         if (n == 0) return;
+        if (!(shape > 0.0) || !Double.isFinite(shape)) {
+            throw new IllegalArgumentException("shape must be finite and positive: " + shape);
+        }
         if (shape >= 1.0) {
             double d = shape - 1.0 / 3.0;
             double c = 1.0 / Math.sqrt(9.0 * d);

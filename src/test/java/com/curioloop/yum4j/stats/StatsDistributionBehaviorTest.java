@@ -10,16 +10,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StatsDistributionBehaviorTest extends StatsDistributionFixtureTestBase {
 
     @Test
-    void categoricalAccessorsAreDefensive() {
+    void categoricalAccessorsReuseNormalisedArrays() {
         double[] raw = {2.0, 4.0, 4.0};
         CategoricalDistribution distribution = new CategoricalDistribution(raw);
 
         double[] probs = distribution.probs();
-        probs[0] = -999.0;
+        assertThat(raw).containsExactly(2.0, 4.0, 4.0);
+        assertThat(distribution.probs()).isSameAs(probs);
+        assertThat(new CategoricalDistribution(probs).probs()).isSameAs(probs);
         assertThat(distribution.probs()[0]).isCloseTo(0.2, Offset.offset(1e-15));
 
         double[] logProbs = distribution.logProbs();
-        logProbs[0] = Double.NaN;
+        assertThat(distribution.logProbs()).isSameAs(logProbs);
         assertThat(distribution.logProbs()[0]).isCloseTo(Math.log(0.2), Offset.offset(1e-14));
     }
 

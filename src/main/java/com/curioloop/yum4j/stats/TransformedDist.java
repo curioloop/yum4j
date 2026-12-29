@@ -13,7 +13,8 @@ import java.util.random.RandomGenerator;
  *
  * <p>Concrete subclasses implement the forward transform {@link #f(double)},
  * its inverse {@link #finv(double)}, and the log absolute Jacobian
- * {@link #logJac(double)} of the inverse.
+ * {@link #logJac(double)} of the inverse. Decreasing transforms must
+ * override {@link #decreasing()} to exchange both probability tails.
  */
 public abstract class TransformedDist implements ContinuousDistribution {
 
@@ -33,6 +34,10 @@ public abstract class TransformedDist implements ContinuousDistribution {
     /** Log absolute Jacobian: log |d(f^{-1})/dy|. */
     public abstract double logJac(double y);
 
+    protected boolean decreasing() {
+        return false;
+    }
+
     @Override
     public double logPdf(double y) {
         return baseDist.logPdf(finv(y)) + logJac(y);
@@ -50,22 +55,32 @@ public abstract class TransformedDist implements ContinuousDistribution {
 
     @Override
     public double quantile(double p) {
-        return f(baseDist.quantile(p));
+        return f(decreasing() ? baseDist.quantileUpperTail(p) : baseDist.quantile(p));
     }
 
     @Override
     public double quantileUpperTail(double p) {
-        return f(baseDist.quantileUpperTail(p));
+        return f(decreasing() ? baseDist.quantile(p) : baseDist.quantileUpperTail(p));
     }
 
     @Override
     public double cdf(double y) {
-        return baseDist.cdf(finv(y));
+        return decreasing() ? baseDist.ccdf(finv(y)) : baseDist.cdf(finv(y));
     }
 
     @Override
     public double ccdf(double y) {
-        return baseDist.ccdf(finv(y));
+        return decreasing() ? baseDist.cdf(finv(y)) : baseDist.ccdf(finv(y));
+    }
+
+    @Override
+    public double logCdf(double y) {
+        return decreasing() ? baseDist.logCcdf(finv(y)) : baseDist.logCdf(finv(y));
+    }
+
+    @Override
+    public double logCcdf(double y) {
+        return decreasing() ? baseDist.logCdf(finv(y)) : baseDist.logCcdf(finv(y));
     }
 
     @Override
@@ -113,7 +128,9 @@ public abstract class TransformedDist implements ContinuousDistribution {
 
         public LinearDist(ContinuousDistribution baseDist, double a, double b) {
             super(baseDist);
-            if (a == 0.0) throw new IllegalArgumentException("a must be non-zero");
+            if (a == 0.0 || !Double.isFinite(a) || !Double.isFinite(b)) {
+                throw new IllegalArgumentException("a and b must be finite with non-zero a");
+            }
             this.a = a;
             this.b = b;
             this.logAbsA = Math.log(Math.abs(a));
@@ -130,13 +147,8 @@ public abstract class TransformedDist implements ContinuousDistribution {
         public double variance() { return a * a * baseDist.variance(); }
 
         @Override
-        public double cdf(double y) {
-            return a > 0 ? baseDist.cdf(finv(y)) : baseDist.ccdf(finv(y));
-        }
-
-        @Override
-        public double ccdf(double y) {
-            return a > 0 ? baseDist.ccdf(finv(y)) : baseDist.cdf(finv(y));
+        protected boolean decreasing() {
+            return a < 0.0;
         }
     }
 

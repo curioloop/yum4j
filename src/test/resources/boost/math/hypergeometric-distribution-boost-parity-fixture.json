@@ -63,7 +63,9 @@
       "kurtosisExcess": 2.9897765400245828,
       "mode": 1,
       "quantile": 3,
-      "upperTailQuantile": 3,
+      "upperTailQuantile": 4,
+      "boostUpperTailQuantile": 3,
+      "reference": "The recorded q lies below P(X>3)=403104/75287520 and above P(X>4)=15504/75287520. The first k with P(X>k)<=q is 4.",
       "tolerance": 9.9999999999999998e-13,
       "quantileTolerance": 0
     },

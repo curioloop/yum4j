@@ -590,7 +590,41 @@ coordinates, so the small complement remains available even when the
 quantile rounds to one. Difficult hypergeometric series can require
 adaptive multiprecision evaluation and allocate even with `Scratch`.
 
+### Distribution tails and sampling
+
+Use `ccdf(x)` and `quantileUpperTail(q)` directly instead of subtracting
+from one. For discrete distributions and interior probabilities, the upper
+quantile is the smallest supported count `k` with `P(X > k) <= q`. This
+includes equality at a Bernoulli jump and differs from some Boost fixtures.
+
+For fixed-shape Gamma and Beta distributions, `batch` shares normalisation
+terms across strided inputs where the selected algorithm permits it. `CCDF`
+evaluates the upper tail directly, without an intermediate CDF array.
+
+```java
+var normal = new NormalDistribution();
+double logQ = normal.logCcdf(40);              // about -804.60844
+double rate = Distributions.hazard(normal, 40); // about 40.02497
+double cumulative = Distributions.chf(normal, 40); // -logQ
+double k = new PoissonDistribution(3).quantileUpperTail(1e-20); // 30
+```
+
+`logCdf` and `logCcdf` use direct log-tail kernels where available.
+The default implementations still depend on representable probabilities.
+Strided `batch` evaluations follow the scalar boundary and error semantics.
+Changes to binomial, beta and truncated-normal sampling can change seeded
+sequences relative to earlier releases.
+
+`CategoricalDistribution` and `HyperexponentialDistribution` expose their
+internal arrays without copying. Treat constructor arrays and returned arrays
+as read-only. Weights are normalised out of place only when their sum differs
+from one. Copy explicitly before modifying an array.
+
 ### Correlation and autocovariance
+
+For repeated Spearman and Kendall tests, pass a `Correlation.Scratch` as the
+last argument to the full overloads. Use one per thread. It reuses primitive
+sorting, ranking and missing-value buffers without retaining the input arrays.
 
 Omit the FFT flag to select direct or FFT computation based on the input and
 requested output sizes. For repeated FFT calls, reuse a workspace per thread.

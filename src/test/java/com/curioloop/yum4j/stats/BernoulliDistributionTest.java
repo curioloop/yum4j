@@ -43,9 +43,11 @@ class BernoulliDistributionTest {
         assertEquals(1.0, distribution.quantile(0.7000000000000001), 0.0);
         assertEquals(1.0, distribution.quantile(1.0), 0.0);
         assertEquals(1.0, distribution.quantileUpperTail(0.0), 0.0);
-        assertEquals(1.0, distribution.quantileUpperTail(0.7), 0.0);
+        assertEquals(1.0, distribution.quantileUpperTail(Math.nextDown(0.3)), 0.0);
+        assertEquals(0.0, distribution.quantileUpperTail(0.3), 0.0);
+        assertEquals(0.0, distribution.quantileUpperTail(0.7), 0.0);
         assertEquals(0.0, distribution.quantileUpperTail(1.0), 0.0);
-        assertEquals(1.0, Distributions.quantile(Distributions.complement(distribution, 0.7)), 0.0);
+        assertEquals(0.0, Distributions.quantile(Distributions.complement(distribution, 0.7)), 0.0);
     }
 
     @Test

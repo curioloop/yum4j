@@ -159,12 +159,30 @@ public final class Beta {
     /** Evaluates the regularized lower ratio for fixed shapes. Input and output may alias. */
     public static void ibeta(double a, double b, double[] x, double[] out) {
         Commons.checkOutput(x, out);
-        validateRegularizedParameters(a, b, 0.0, "ibeta");
+        ibeta(a, b, x, 0, 1, x.length, out, 0);
+    }
+
+    /** Evaluates the lower regularized ratio on strided inputs for fixed shapes. */
+    public static void ibeta(double a, double b, double[] x, int xOff, int xStride, int n,
+                             double[] out, int outOff) {
+        ibetaBatch(a, b, x, xOff, xStride, n, out, outOff, false);
+    }
+
+    /** Evaluates the upper regularized ratio directly, without subtracting the lower tail. */
+    public static void ibetac(double a, double b, double[] x, int xOff, int xStride, int n,
+                              double[] out, int outOff) {
+        ibetaBatch(a, b, x, xOff, xStride, n, out, outOff, true);
+    }
+
+    private static void ibetaBatch(double a, double b, double[] x, int xOff, int xStride, int n,
+                                   double[] out, int outOff, boolean upper) {
+        validateRegularizedParameters(a, b, 0.0, upper ? "ibetac" : "ibeta");
         // Both orientations of the large-shape fraction use the same Lanczos ratio.
         double ratio = Math.min(a, b) >= 40.0 ? lanczosRatio(a, b) : Double.NaN;
-        for (int i = 0; i < x.length; i++) {
-            validateUnitInterval(x[i], "x");
-            out[i] = ibetaImpWithDerivative(a, b, x[i], false, true, false, ratio)._1();
+        for (int i = 0; i < n; i++) {
+            double t = x[xOff + i * xStride];
+            validateUnitInterval(t, "x");
+            out[outOff + i] = ibetaImpWithDerivative(a, b, t, upper, true, false, ratio)._1();
         }
     }
 
@@ -187,6 +205,32 @@ public final class Beta {
         return ibetaImp(a, b, x, true, true);
     }
 
+    /** Logarithm of the regularized lower incomplete beta ratio. */
+    public static double logIbeta(double a, double b, double x) {
+        double p = ibeta(a, b, x);
+        if (p > 0.5) return Math.log1p(-ibetac(a, b, x));
+        if (p < Double.MIN_NORMAL && x > 0.0 && a * (1.0 - x) > b * x && b > 0.0) {
+            return logSmallTail(a, b, x, 1.0 - x);
+        }
+        return Math.log(p);
+    }
+
+    /** Logarithm of the regularized upper incomplete beta ratio. */
+    public static double logIbetac(double a, double b, double x) {
+        double q = ibetac(a, b, x);
+        if (q > 0.5) return Math.log1p(-ibeta(a, b, x));
+        if (q < Double.MIN_NORMAL && x < 1.0 && b * x > a * (1.0 - x) && a > 0.0) {
+            return logSmallTail(b, a, 1.0 - x, x);
+        }
+        return Math.log(q);
+    }
+
+    private static double logSmallTail(double a, double b, double x, double y) {
+        double logX = x < 0.5 ? Math.log(x) : Math.log1p(-y);
+        double logY = y < 0.5 ? Math.log(y) : Math.log1p(-x);
+        return a * logX + b * logY - logBeta(a, b) - Math.log(fractionDenominator(a, b, x, y));
+    }
+
     /**
      * Returns the derivative of the regularized lower incomplete beta ratio with respect to {@code x}.
      *
@@ -204,6 +248,18 @@ public final class Beta {
         validatePositiveParameters(a, b, "ibetaDerivative");
         validateUnitInterval(x, "x");
         return ibetaDerivativeImp(a, b, x);
+    }
+
+    /** Evaluates the derivative for fixed shapes, sharing the Lanczos ratio across the batch. */
+    public static void ibetaDerivative(double a, double b, double[] x, int xOff, int xStride, int n,
+                                       double[] out, int outOff) {
+        validatePositiveParameters(a, b, "ibetaDerivative");
+        double ratio = a == 1.0 || b == 1.0 ? Double.NaN : lanczosRatio(a, b);
+        for (int i = 0; i < n; i++) {
+            double t = x[xOff + i * xStride];
+            validateUnitInterval(t, "x");
+            out[outOff + i] = ibetaDerivativeImp(a, b, t, ratio);
+        }
     }
 
     /**
@@ -745,6 +801,10 @@ public final class Beta {
     }
 
     private static double ibetaDerivativeImp(double a, double b, double x) {
+        return ibetaDerivativeImp(a, b, x, Double.NaN);
+    }
+
+    private static double ibetaDerivativeImp(double a, double b, double x, double ratio) {
         if (x == 0.0) {
             if (a > 1.0) {
                 return 0.0;
@@ -771,7 +831,7 @@ public final class Beta {
                     : Math.exp(Math.log(a) + (a - 1.0) * Math.log(x));
         }
         double y = 1.0 - x;
-        double power = ibetaPowerTerms(a, b, x, y, true);
+        double power = ibetaPowerTerms(a, b, x, y, true, ratio);
         if (power < Double.MIN_NORMAL || x < Double.MIN_NORMAL) {
             // The density may be normal even when x^a (1-x)^b / B(a,b) vanishes.
             if (b * x < EPSILON && a <= 1.5) {
@@ -785,7 +845,9 @@ public final class Beta {
         return derivativeFromPowerTerm(power, x, y);
     }
 
-    private static double logBeta(double a, double b) {
+    /** Natural logarithm of the complete beta function for positive shapes. */
+    public static double logBeta(double a, double b) {
+        validatePositiveParameters(a, b, "logBeta");
         // Logarithmic form of completeBeta without forming a potentially tiny B
         // or subtracting two nearly equal log-gamma values for unequal shapes.
         double large = Math.max(a, b);

@@ -32,7 +32,9 @@ public value record LaplaceDistribution(double location, double scale) implement
         if (Double.isInfinite(x)) {
             return 0.0;
         }
-        return Math.exp(-Math.abs(x - location) / scale) / (2.0 * scale);
+        double decay = Math.exp(-Math.abs(x - location) / scale);
+        return decay < Double.MIN_NORMAL && scale < 1.0
+            ? Math.exp(logPdf(x)) : (0.5 * decay) / scale;
     }
 
     @Override
@@ -63,6 +65,18 @@ public value record LaplaceDistribution(double location, double scale) implement
             return 0.5 * Math.exp((location - x) / scale);
         }
         return 1.0 - 0.5 * Math.exp((x - location) / scale);
+    }
+
+    @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return x <= location ? (x - location) / scale - Math.log(2.0) : Math.log1p(-ccdf(x));
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return x >= location ? (location - x) / scale - Math.log(2.0) : Math.log1p(-cdf(x));
     }
 
     @Override
@@ -161,8 +175,12 @@ public value record LaplaceDistribution(double location, double scale) implement
         if (Double.isInfinite(x)) {
             return Double.NEGATIVE_INFINITY;
         }
-        double s = scale;
-        return -Math.abs(x - location) / s - Math.log(2.0 * s);
+        return logNormaliser() - Math.abs(x - location) / scale;
+    }
+
+    private double logNormaliser() {
+        return scale > Double.MAX_VALUE / 2.0
+            ? -Math.log(scale) - Math.log(2.0) : -Math.log(2.0 * scale);
     }
 
     @Override
@@ -173,25 +191,19 @@ public value record LaplaceDistribution(double location, double scale) implement
             case LOG_PDF -> {
                 final double mu = location;
                 final double s = scale;
-                final double invScale = 1.0 / s;
-                final double logNormaliser = -Math.log(2.0 * s);
+                final double logNormaliser = logNormaliser();
                 for (int i = 0; i < n; i++) {
                     double xi = x[xOff + i * xStride];
                     if (Double.isInfinite(xi)) {
                         out[outOff + i] = Double.NEGATIVE_INFINITY;
                         continue;
                     }
-                    out[outOff + i] = logNormaliser - Math.abs(xi - mu) * invScale;
+                    out[outOff + i] = logNormaliser - Math.abs(xi - mu) / s;
                 }
             }
             case PDF -> {
-                final double mu = location;
-                final double b = scale;
-                final double normaliser = 0.5 / b;
-                final double invB = 1.0 / b;
                 for (int i = 0; i < n; i++) {
-                    double xi = x[xOff + i * xStride];
-                    out[outOff + i] = normaliser * Math.exp(-Math.abs(xi - mu) * invB);
+                    out[outOff + i] = pdf(x[xOff + i * xStride]);
                 }
             }
             default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);

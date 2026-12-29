@@ -1,14 +1,12 @@
 package com.curioloop.yum4j.stats.tool;
 
 import com.curioloop.yum4j.linalg.blas.BLAS;
-import com.curioloop.yum4j.math.DoubleI;
 import com.curioloop.yum4j.math.VectorOps;
 import com.curioloop.yum4j.stats.BetaDistribution;
 import com.curioloop.yum4j.stats.NormalDistribution;
 import com.curioloop.yum4j.stats.StudentsTDistribution;
 
 import java.util.Arrays;
-import java.util.Comparator;
 
 /**
  * Pearson, Spearman, and Kendall correlation coefficients with p-values.
@@ -20,10 +18,35 @@ import java.util.Comparator;
 public final class Correlation {
 
     private static final NormalDistribution STANDARD_NORMAL = new NormalDistribution();
-    private static final Comparator<DoubleI> RANK_COMPARATOR =
-            (left, right) -> Double.compare(left.value(), right.value());
 
     private Correlation() {
+    }
+
+    /**
+     * Reusable working storage for sequential scalar and matrix calls. Buffers
+     * grow on demand; results never alias them. Not safe for concurrent use.
+     */
+    public static final class Scratch {
+        private int[] order, merge, rightRank;
+        private double[] left, right, leftRanks, rightRanks, counts, normalized;
+        private boolean[] valid;
+
+        private void prepareOrder(int length) {
+            if (order == null || order.length < length) {
+                order = new int[length];
+                merge = new int[length + 1];
+            }
+            for (int i = 0; i < length; i++) order[i] = i;
+        }
+
+        private static double[] ensure(double[] buffer, int length) {
+            return buffer == null || buffer.length < length ? new double[length] : buffer;
+        }
+
+        private void preparePair(int length) {
+            left = ensure(left, length);
+            right = ensure(right, length);
+        }
     }
 
     /** Direction of the alternative hypothesis. */
@@ -80,7 +103,7 @@ public final class Correlation {
     }
 
     public static Result pearson(double[] left, double[] right, Alternative alternative, MissingPolicy missing) {
-        PairedData data = pairedData(left, right, missing);
+        PairedData data = pairedData(left, right, missing, missing == MissingPolicy.DROP ? new Scratch() : null);
         return pearsonChecked(data.left, data.right, data.length, alternative);
     }
 
@@ -93,15 +116,24 @@ public final class Correlation {
     }
 
     public static Result spearman(double[] left, double[] right, Alternative alternative, MissingPolicy missing) {
-        PairedData data = pairedData(left, right, missing);
-        DoubleI[] rankValues = rankScratch(data.length);
-        double[] leftRanks = new double[data.length];
-        double[] rightRanks = new double[data.length];
-        rankAverage(data.left, data.length, rankValues, leftRanks);
-        rankAverage(data.right, data.length, rankValues, rightRanks);
-        double statistic = pearsonStatistic(leftRanks, rightRanks, data.length);
+        return spearman(left, right, alternative, missing, new Scratch());
+    }
+
+    public static Result spearman(double[] left, double[] right, Alternative alternative, MissingPolicy missing,
+                                  Scratch scratch) {
+        PairedData data = pairedData(left, right, missing, scratch);
+        return spearmanChecked(data.left, data.right, data.length, alternative, scratch);
+    }
+
+    private static Result spearmanChecked(double[] left, double[] right, int length, Alternative alternative,
+                                           Scratch scratch) {
+        scratch.leftRanks = Scratch.ensure(scratch.leftRanks, length);
+        scratch.rightRanks = Scratch.ensure(scratch.rightRanks, length);
+        rankAverage(left, length, scratch, scratch.leftRanks);
+        rankAverage(right, length, scratch, scratch.rightRanks);
+        double statistic = pearsonStatistic(scratch.leftRanks, scratch.rightRanks, length);
         if (Double.isNaN(statistic)) return new Result(Double.NaN, Double.NaN);
-        double pValue = spearmanPValue(statistic, data.length, alternative);
+        double pValue = spearmanPValue(statistic, length, alternative);
         return new Result(statistic, pValue);
     }
 
@@ -115,8 +147,13 @@ public final class Correlation {
 
     public static Result kendall(double[] left, double[] right, KendallVariant variant,
                                  KendallMethod method, Alternative alternative, MissingPolicy missing) {
-        PairedData data = pairedData(left, right, missing);
-        return kendallChecked(data.left, data.right, data.length, variant, method, alternative);
+        return kendall(left, right, variant, method, alternative, missing, new Scratch());
+    }
+
+    public static Result kendall(double[] left, double[] right, KendallVariant variant, KendallMethod method,
+                                 Alternative alternative, MissingPolicy missing, Scratch scratch) {
+        PairedData data = pairedData(left, right, missing, scratch);
+        return kendallChecked(data.left, data.right, data.length, variant, method, alternative, scratch);
     }
 
     public static MatrixResult pearson(double[] data, int observations, int variables) {
@@ -131,7 +168,8 @@ public final class Correlation {
         if (observations > 2 && completeMatrixFastPath(data, policy)) {
             return pearsonCompleteMatrix(data, observations, variables, alternative);
         }
-        return pairwiseChecked(data, observations, variables, alternative, policy, Correlation::pearson);
+        return pairwiseChecked(data, observations, variables, alternative, policy, new Scratch(),
+                (x, y, n, alt, work) -> pearsonChecked(x, y, n, alt));
     }
 
     public static MatrixResult spearman(double[] data, int observations, int variables) {
@@ -140,13 +178,18 @@ public final class Correlation {
 
     public static MatrixResult spearman(double[] data, int observations, int variables,
                                         Alternative alternative, MissingPolicy missing) {
+        return spearman(data, observations, variables, alternative, missing, new Scratch());
+    }
+
+    public static MatrixResult spearman(double[] data, int observations, int variables,
+                                        Alternative alternative, MissingPolicy missing, Scratch scratch) {
         checkMatrix(data, observations, variables);
         MissingPolicy policy = missingPolicy(missing);
         checkMatrixMissingPolicy(data, policy);
         if (observations > 2 && completeMatrixFastPath(data, policy)) {
-            return spearmanCompleteMatrix(data, observations, variables, alternative);
+            return spearmanCompleteMatrix(data, observations, variables, alternative, scratch);
         }
-        return pairwiseChecked(data, observations, variables, alternative, policy, Correlation::spearman);
+        return pairwiseChecked(data, observations, variables, alternative, policy, scratch, Correlation::spearmanChecked);
     }
 
     public static MatrixResult kendall(double[] data, int observations, int variables) {
@@ -155,50 +198,45 @@ public final class Correlation {
 
     public static MatrixResult kendall(double[] data, int observations, int variables,
                                        Alternative alternative, MissingPolicy missing) {
+        return kendall(data, observations, variables, alternative, missing, new Scratch());
+    }
+
+    public static MatrixResult kendall(double[] data, int observations, int variables,
+                                       Alternative alternative, MissingPolicy missing, Scratch scratch) {
         checkMatrix(data, observations, variables);
         MissingPolicy policy = missingPolicy(missing);
         checkMatrixMissingPolicy(data, policy);
-        double[][] matrixColumns = columns(data, observations, variables);
-        double[] statistic = new double[variables * variables];
-        double[] pValue = new double[variables * variables];
-        for (int row = 0; row < variables; row++) {
-            for (int column = row; column < variables; column++) {
-                int offset = row * variables + column;
-                if (row == column) {
-                    statistic[offset] = 1.0;
-                    pValue[offset] = 0.0;
-                } else {
-                    Result result = kendall(matrixColumns[row], matrixColumns[column],
-                            KendallVariant.B, KendallMethod.AUTO, alternative, policy);
-                    statistic[offset] = result.statistic;
-                    pValue[offset] = result.pValue;
-                }
-                statistic[column * variables + row] = statistic[offset];
-                pValue[column * variables + row] = pValue[offset];
-            }
-        }
-        return new MatrixResult(statistic, pValue, variables);
+        return pairwiseChecked(data, observations, variables, alternative, policy, scratch,
+                (x, y, n, alt, work) -> kendallChecked(x, y, n, KendallVariant.B, KendallMethod.AUTO, alt, work));
     }
 
     private interface PairwiseFunction {
-        Result compute(double[] left, double[] right, Alternative alternative, MissingPolicy missing);
+        Result compute(double[] left, double[] right, int length, Alternative alternative, Scratch scratch);
     }
 
     private static MatrixResult pairwiseChecked(double[] data, int observations, int variables,
                                                 Alternative alternative, MissingPolicy missing,
-                                                PairwiseFunction function) {
-        double[][] matrixColumns = columns(data, observations, variables);
+                                                Scratch scratch, PairwiseFunction function) {
+        scratch.preparePair(observations);
         double[] statistic = new double[variables * variables];
         double[] pValue = new double[variables * variables];
         for (int row = 0; row < variables; row++) {
-            double[] left = matrixColumns[row];
+            if (missing != MissingPolicy.DROP) {
+                BLAS.dcopy(observations, data, row, variables, scratch.left, 0, 1);
+            }
             for (int column = row; column < variables; column++) {
                 int offset = row * variables + column;
                 if (row == column) {
                     statistic[offset] = 1.0;
                     pValue[offset] = 0.0;
                 } else {
-                    Result result = function.compute(left, matrixColumns[column], alternative, missing);
+                    int length = observations;
+                    if (missing == MissingPolicy.DROP) {
+                        length = dropMissing(data, row, data, column, variables, observations, scratch);
+                    } else {
+                        BLAS.dcopy(observations, data, column, variables, scratch.right, 0, 1);
+                    }
+                    Result result = function.compute(scratch.left, scratch.right, length, alternative, scratch);
                     statistic[offset] = result.statistic;
                     pValue[offset] = result.pValue;
                 }
@@ -211,13 +249,13 @@ public final class Correlation {
 
     private static MatrixResult pearsonCompleteMatrix(double[] data, int observations, int variables,
                                                       Alternative alternative) {
-        NormalizedMatrix normalized = normalizedColumns(data, observations, variables, false);
+        NormalizedMatrix normalized = normalizedColumns(data, observations, variables, false, new Scratch());
         return completeMatrixResult(normalized, observations, variables, alternative, true);
     }
 
     private static MatrixResult spearmanCompleteMatrix(double[] data, int observations, int variables,
-                                                       Alternative alternative) {
-        NormalizedMatrix normalized = normalizedColumns(data, observations, variables, true);
+                                                       Alternative alternative, Scratch scratch) {
+        NormalizedMatrix normalized = normalizedColumns(data, observations, variables, true, scratch);
         return completeMatrixResult(normalized, observations, variables, alternative, false);
     }
 
@@ -251,35 +289,63 @@ public final class Correlation {
         return new MatrixResult(statistic, pValue, variables);
     }
 
-    private static NormalizedMatrix normalizedColumns(double[] data, int observations, int variables, boolean rank) {
-        double[] normalized = new double[variables * observations];
-        boolean[] valid = new boolean[variables];
-        double[] work = new double[observations];
-        DoubleI[] rankValues = rank ? rankScratch(observations) : null;
-        double[] ranks = rank ? new double[observations] : null;
+    private static NormalizedMatrix normalizedColumns(double[] data, int observations, int variables, boolean rank,
+                                                       Scratch scratch) {
+        scratch.normalized = Scratch.ensure(scratch.normalized, data.length);
+        if (scratch.valid == null || scratch.valid.length < variables) scratch.valid = new boolean[variables];
+        scratch.left = Scratch.ensure(scratch.left, observations);
+        if (rank) scratch.leftRanks = Scratch.ensure(scratch.leftRanks, observations);
         for (int variable = 0; variable < variables; variable++) {
-            BLAS.dcopy(observations, data, variable, variables, work, 0, 1);
-            double[] values = work;
+            BLAS.dcopy(observations, data, variable, variables, scratch.left, 0, 1);
+            double[] values = scratch.left;
             if (rank) {
-                rankAverage(work, observations, rankValues, ranks);
-                values = ranks;
+                rankAverage(values, observations, scratch, scratch.leftRanks);
+                values = scratch.leftRanks;
             }
-            valid[variable] = normalize(values, observations, normalized, variable * observations);
+            scratch.valid[variable] = normalize(values, observations, scratch.normalized, variable * observations);
         }
-        return new NormalizedMatrix(normalized, valid);
+        return new NormalizedMatrix(scratch.normalized, scratch.valid);
+    }
+
+    private value record Center(double factor, double origin, double mean, double max) {
+        double scaled(double value) {
+            return ((value * factor - origin) - mean) / max;
+        }
+    }
+
+    private static Center center(double[] values, int length) {
+        double mean = VectorOps.mean(values, 0, length);
+        double max = centeredMaxAbs(values, length, mean);
+        if (Double.isFinite(max) && max >= Double.MIN_NORMAL && max > Math.abs(mean) * 0x1p-20) {
+            return new Center(1.0, 0.0, mean, max);
+        }
+        // Rescale before summation and subtract a nearby origin before taking
+        // the mean. The mean itself may lie between adjacent input doubles.
+        double magnitude = 0.0;
+        for (int i = 0; i < length; i++) magnitude = Math.max(magnitude, Math.abs(values[i]));
+        double factor = Math.scalb(1.0, -Math.getExponent(magnitude));
+        double origin = values[0] * factor;
+        double sum = 0.0;
+        for (int i = 0; i < length; i++) sum += values[i] * factor - origin;
+        mean = sum / length;
+        max = 0.0;
+        for (int i = 0; i < length; i++) {
+            max = Math.max(max, Math.abs((values[i] * factor - origin) - mean));
+        }
+        return new Center(factor, origin, mean, max);
     }
 
     private static boolean normalize(double[] values, int length, double[] out, int offset) {
-        double mean = VectorOps.mean(values, 0, length);
-        double max = centeredMaxAbs(values, length, mean);
-        if (max == 0.0) return false;
+        Center center = center(values, length);
+        if (center.max == 0.0) return false;
         double scaledSquares = 0.0;
         for (int index = 0; index < length; index++) {
-            double scaled = (values[index] - mean) / max;
+            double scaled = center.scaled(values[index]);
+            out[offset + index] = scaled;
             scaledSquares += scaled * scaled;
         }
-        double norm = max * Math.sqrt(scaledSquares);
-        for (int index = 0; index < length; index++) out[offset + index] = (values[index] - mean) / norm;
+        double norm = Math.sqrt(scaledSquares);
+        for (int index = 0; index < length; index++) out[offset + index] /= norm;
         return true;
     }
 
@@ -295,27 +361,21 @@ public final class Correlation {
     }
 
     private static double pearsonStatistic(double[] left, double[] right, int length) {
-        double leftMean = VectorOps.mean(left, 0, length);
-        double rightMean = VectorOps.mean(right, 0, length);
-        double leftMax = centeredMaxAbs(left, length, leftMean);
-        double rightMax = centeredMaxAbs(right, length, rightMean);
-        if (leftMax == 0.0 || rightMax == 0.0) return Double.NaN;
+        Center x = center(left, length);
+        Center y = center(right, length);
+        if (x.max == 0.0 || y.max == 0.0) return Double.NaN;
 
         double leftScaledSquares = 0.0;
         double rightScaledSquares = 0.0;
+        double dot = 0.0;
         for (int index = 0; index < length; index++) {
-            double leftScaled = (left[index] - leftMean) / leftMax;
-            double rightScaled = (right[index] - rightMean) / rightMax;
+            double leftScaled = x.scaled(left[index]);
+            double rightScaled = y.scaled(right[index]);
             leftScaledSquares += leftScaled * leftScaled;
             rightScaledSquares += rightScaled * rightScaled;
+            dot += leftScaled * rightScaled;
         }
-        double leftNorm = leftMax * Math.sqrt(leftScaledSquares);
-        double rightNorm = rightMax * Math.sqrt(rightScaledSquares);
-        double statistic = 0.0;
-        for (int index = 0; index < length; index++) {
-            statistic += ((left[index] - leftMean) / leftNorm) * ((right[index] - rightMean) / rightNorm);
-        }
-        return clampCorrelation(statistic);
+        return clampCorrelation(dot / Math.sqrt(leftScaledSquares * rightScaledSquares));
     }
 
     private static double pearsonPValue(double statistic, int length, Alternative alternative) {
@@ -352,25 +412,30 @@ public final class Correlation {
     }
 
     private static Result kendallChecked(double[] left, double[] right, int length, KendallVariant variant,
-                                         KendallMethod method, Alternative alternative) {
-        RankedPairs ranked = denseRanksForKendall(left, right, length);
-        long discordant = kendallDiscordant(ranked.leftRanks, ranked.rightRanks);
-        TieStats jointTies = jointTieStats(ranked.leftRanks, ranked.rightRanks);
-        TieStats leftTies = rankTieStats(ranked.leftRanks);
-        TieStats rightTies = rankTieStats(ranked.rightRanks);
+                                         KendallMethod method, Alternative alternative, Scratch scratch) {
+        scratch.prepareOrder(length);
+        if (scratch.rightRank == null || scratch.rightRank.length < length) scratch.rightRank = new int[length];
+        int[] order = scratch.order;
+        sortIndices(right, order, scratch.merge, 0, length);
+        TieStats rightTies = rankTieStats(right, order, length, scratch.rightRank);
+        // Stable sorting preserves ascending right ranks within each left tie.
+        sortIndices(left, order, scratch.merge, 0, length);
+        TieStats leftTies = rankTieStats(left, order, length, null);
         long totalPairs = ((long) length * (length - 1)) / 2;
         if (leftTies.pairCount == totalPairs || rightTies.pairCount == totalPairs) {
             return new Result(Double.NaN, Double.NaN);
         }
 
+        long jointTies = jointTieCount(left, order, scratch.rightRank, length);
+        long discordant = kendallDiscordant(order, scratch.rightRank, length, rightTies.classes, scratch.merge);
         long concordantMinusDiscordant = totalPairs - leftTies.pairCount - rightTies.pairCount
-                + jointTies.pairCount - 2L * discordant;
+                + jointTies - 2L * discordant;
         double statistic = switch (variant) {
             case B -> concordantMinusDiscordant
                     / Math.sqrt((double) (totalPairs - leftTies.pairCount))
                     / Math.sqrt((double) (totalPairs - rightTies.pairCount));
             case C -> {
-                int minClasses = Math.min(ranked.leftClassCount, ranked.rightClassCount);
+                int minClasses = Math.min(leftTies.classes, rightTies.classes);
                 yield 2.0 * concordantMinusDiscordant
                         / (length * (double) length * (minClasses - 1.0) / minClasses);
             }
@@ -391,7 +456,7 @@ public final class Correlation {
         }
 
         double pValue = resolved == KendallMethod.EXACT
-                ? kendallExactPValue(length, totalPairs - discordant, alternative)
+                ? kendallExactPValue(length, totalPairs - discordant, alternative, scratch)
                 : kendallAsymptoticPValue(length, concordantMinusDiscordant, leftTies, rightTies, alternative);
         return new Result(statistic, pValue);
     }
@@ -411,7 +476,7 @@ public final class Correlation {
         };
     }
 
-    private static double kendallExactPValue(int length, long concordant, Alternative alternative) {
+    private static double kendallExactPValue(int length, long concordant, Alternative alternative, Scratch scratch) {
         long totalPairs = ((long) length * (length - 1)) / 2;
         boolean inRightTail = concordant >= totalPairs - concordant;
         boolean alternativeGreater = alternative == Alternative.GREATER;
@@ -440,12 +505,12 @@ public final class Correlation {
             probability = 1.0;
             probabilityMassAtCount = Double.NaN;
         } else if (length < 171) {
-            double[] counts = kendallMahonianCounts(length, inversionCount, false);
-            probability = 2.0 * sum(counts) / factorial(length);
+            double[] counts = kendallMahonianCounts(length, inversionCount, false, scratch);
+            probability = 2.0 * sum(counts, inversionCount + 1) / factorial(length);
             probabilityMassAtCount = counts[inversionCount] / factorial(length);
         } else {
-            double[] counts = kendallMahonianCounts(length, inversionCount, true);
-            probability = sum(counts);
+            double[] counts = kendallMahonianCounts(length, inversionCount, true, scratch);
+            probability = sum(counts, inversionCount + 1);
             probabilityMassAtCount = counts[inversionCount] / 2.0;
         }
 
@@ -459,8 +524,10 @@ public final class Correlation {
         return probabilityClamp(probability);
     }
 
-    private static double[] kendallMahonianCounts(int length, int inversionCount, boolean scaled) {
-        double[] counts = new double[inversionCount + 1];
+    private static double[] kendallMahonianCounts(int length, int inversionCount, boolean scaled, Scratch scratch) {
+        scratch.counts = Scratch.ensure(scratch.counts, inversionCount + 1);
+        double[] counts = scratch.counts;
+        Arrays.fill(counts, 0, inversionCount + 1, 0.0);
         counts[0] = 1.0;
         if (inversionCount >= 1) counts[1] = 1.0;
         for (int rank = 3; rank <= length; rank++) {
@@ -477,134 +544,103 @@ public final class Correlation {
 
     static double[] rankAverage(double[] values, int length) {
         double[] ranks = new double[length];
-        rankAverage(values, length, rankScratch(length), ranks);
+        rankAverage(values, length, new Scratch(), ranks);
         return ranks;
     }
 
-    private static void rankAverage(double[] values, int length, DoubleI[] rankValues, double[] ranks) {
-        for (int index = 0; index < length; index++) rankValues[index] = new DoubleI(values[index], index);
-        Arrays.sort(rankValues, 0, length, RANK_COMPARATOR);
+    private static void rankAverage(double[] values, int length, Scratch scratch, double[] ranks) {
+        scratch.prepareOrder(length);
+        int[] order = scratch.order;
+        sortIndices(values, order, scratch.merge, 0, length);
         int start = 0;
         while (start < length) {
             int end = start + 1;
-            while (end < length && Double.compare(rankValues[start].value(), rankValues[end].value()) == 0) end++;
+            while (end < length && Double.compare(values[order[start]], values[order[end]]) == 0) end++;
             double averageRank = (start + 1.0 + end) * 0.5;
-            for (int index = start; index < end; index++) ranks[rankValues[index]._2()] = averageRank;
+            for (int index = start; index < end; index++) ranks[order[index]] = averageRank;
             start = end;
         }
     }
 
-    private static DoubleI[] rankScratch(int length) {
-        return new DoubleI[length];
-    }
-
-    private static RankedPairs denseRanksForKendall(double[] left, double[] right, int length) {
-        KendallPair[] pairs = new KendallPair[length];
-        for (int index = 0; index < length; index++) pairs[index] = new KendallPair(left[index], right[index]);
-        Arrays.sort(pairs, Comparator.comparingDouble(pair -> pair.right));
-        int rightClassCount = assignRightRanks(pairs);
-        Arrays.sort(pairs, Comparator.comparingDouble(pair -> pair.left));
-        int leftClassCount = assignLeftRanks(pairs);
-        int[] leftRanks = new int[length];
-        int[] rightRanks = new int[length];
-        for (int index = 0; index < length; index++) {
-            leftRanks[index] = pairs[index].leftRank;
-            rightRanks[index] = pairs[index].rightRank;
-        }
-        return new RankedPairs(leftRanks, rightRanks, leftClassCount, rightClassCount);
-    }
-
-    private static int assignRightRanks(KendallPair[] pairs) {
-        int rank = 0;
-        double previous = Double.NaN;
-        for (int index = 0; index < pairs.length; index++) {
-            if (index == 0 || Double.compare(pairs[index].right, previous) != 0) {
-                rank++;
-                previous = pairs[index].right;
+    private static void sortIndices(double[] values, int[] order, int[] work, int from, int to) {
+        if (to - from <= 16) {
+            for (int i = from + 1; i < to; i++) {
+                int key = order[i];
+                int j = i;
+                while (j > from && Double.compare(values[key], values[order[j - 1]]) < 0) {
+                    order[j] = order[j - 1];
+                    j--;
+                }
+                order[j] = key;
             }
-            pairs[index].rightRank = rank;
+            return;
         }
-        return rank;
+        int mid = (from + to) >>> 1;
+        sortIndices(values, order, work, from, mid);
+        sortIndices(values, order, work, mid, to);
+        if (Double.compare(values[order[mid - 1]], values[order[mid]]) <= 0) return;
+        System.arraycopy(order, from, work, from, mid - from);
+        int i = from, j = mid, out = from;
+        while (i < mid && j < to) {
+            order[out++] = Double.compare(values[work[i]], values[order[j]]) <= 0 ? work[i++] : order[j++];
+        }
+        if (i < mid) System.arraycopy(work, i, order, out, mid - i);
     }
 
-    private static int assignLeftRanks(KendallPair[] pairs) {
-        int rank = 0;
-        double previous = Double.NaN;
-        for (int index = 0; index < pairs.length; index++) {
-            if (index == 0 || Double.compare(pairs[index].left, previous) != 0) {
-                rank++;
-                previous = pairs[index].left;
-            }
-            pairs[index].leftRank = rank;
-        }
-        return rank;
-    }
-
-    private static long kendallDiscordant(int[] leftRanks, int[] rightRanks) {
-        int length = leftRanks.length;
-        int maxRightRank = 0;
-        for (int rightRank : rightRanks) maxRightRank = Math.max(maxRightRank, rightRank);
-        long[] tree = new long[maxRightRank + 1];
+    private static long kendallDiscordant(int[] order, int[] rightRank, int length, int classes, int[] tree) {
+        // The merge buffer is now free for a one-based Fenwick tree.
+        Arrays.fill(tree, 1, classes + 1, 0);
         long discordant = 0L;
-        int groupStart = 0;
-        int groupEnd = 0;
-        while (groupStart < length) {
-            while (groupEnd < length && leftRanks[groupStart] == leftRanks[groupEnd]) {
-                discordant += groupStart;
-                int queryIndex = rightRanks[groupEnd];
-                while (queryIndex != 0) {
-                    discordant -= tree[queryIndex];
-                    queryIndex &= queryIndex - 1;
-                }
-                groupEnd++;
-            }
-            while (groupStart < groupEnd) {
-                int updateIndex = rightRanks[groupStart];
-                while (updateIndex <= maxRightRank) {
-                    tree[updateIndex]++;
-                    updateIndex += updateIndex & -updateIndex;
-                }
-                groupStart++;
-            }
+        for (int i = 0; i < length; i++) {
+            int rank = rightRank[order[i]];
+            discordant += i;
+            for (int j = rank; j > 0; j &= j - 1) discordant -= tree[j];
+            for (int j = rank; j > 0 && j <= classes; j += j & -j) tree[j]++;
         }
         return discordant;
     }
 
-    private static TieStats jointTieStats(int[] leftRanks, int[] rightRanks) {
+    private static long jointTieCount(double[] left, int[] order, int[] rightRank, int length) {
         long pairCount = 0L;
         int start = 0;
-        while (start < leftRanks.length) {
+        while (start < length) {
             int end = start + 1;
-            while (end < leftRanks.length && leftRanks[start] == leftRanks[end]
-                    && rightRanks[start] == rightRanks[end]) {
+            while (end < length && rightRank[order[start]] == rightRank[order[end]]
+                    && Double.compare(left[order[start]], left[order[end]]) == 0) {
                 end++;
             }
             long count = end - start;
             pairCount += count * (count - 1L) / 2L;
             start = end;
         }
-        return new TieStats(pairCount, 0.0, 0.0);
+        return pairCount;
     }
 
-    private static TieStats rankTieStats(int[] ranks) {
-        int maxRank = 0;
-        for (int rank : ranks) maxRank = Math.max(maxRank, rank);
-        int[] counts = new int[maxRank + 1];
-        for (int rank : ranks) counts[rank]++;
+    private static TieStats rankTieStats(double[] values, int[] order, int length, int[] ranks) {
+        int classes = 0;
         long pairCount = 0L;
         double secondOrder = 0.0;
         double thirdOrder = 0.0;
-        for (int count : counts) {
+        int start = 0;
+        while (start < length) {
+            int end = start + 1;
+            while (end < length && Double.compare(values[order[start]], values[order[end]]) == 0) end++;
+            classes++;
+            if (ranks != null) {
+                for (int i = start; i < end; i++) ranks[order[i]] = classes;
+            }
+            int count = end - start;
             if (count > 1) {
                 pairCount += count * (count - 1L) / 2L;
                 secondOrder += count * (count - 1.0) * (count - 2.0);
                 thirdOrder += count * (count - 1.0) * (2.0 * count + 5.0);
             }
+            start = end;
         }
-        return new TieStats(pairCount, secondOrder, thirdOrder);
+        return new TieStats(pairCount, secondOrder, thirdOrder, classes);
     }
 
-    private static PairedData pairedData(double[] left, double[] right, MissingPolicy missing) {
+    private static PairedData pairedData(double[] left, double[] right, MissingPolicy missing, Scratch scratch) {
         if (left.length != right.length) throw new IllegalArgumentException("inputs must have the same length");
         if (left.length < 2) throw new IllegalArgumentException("inputs must have length at least 2");
         MissingPolicy policy = missing == null ? MissingPolicy.RAISE : missing;
@@ -614,29 +650,27 @@ public final class Correlation {
                 checkFinite(right, "right");
                 yield new PairedData(left, right, left.length);
             }
-            case DROP -> dropMissing(left, right);
+            case DROP -> {
+                scratch.preparePair(left.length);
+                int count = dropMissing(left, 0, right, 0, 1, left.length, scratch);
+                yield new PairedData(scratch.left, scratch.right, count);
+            }
             case NONE -> new PairedData(left, right, left.length);
             case CONSERVATIVE -> throw new IllegalArgumentException("CONSERVATIVE missing policy is not supported for correlations");
         };
     }
 
-    private static PairedData dropMissing(double[] left, double[] right) {
+    private static int dropMissing(double[] left, int x, double[] right, int y, int stride, int length, Scratch scratch) {
         int count = 0;
-        for (int index = 0; index < left.length; index++) {
-            if (Double.isFinite(left[index]) && Double.isFinite(right[index])) count++;
-        }
-        if (count < 2) throw new IllegalArgumentException("fewer than two finite paired observations");
-        double[] cleanLeft = new double[count];
-        double[] cleanRight = new double[count];
-        int output = 0;
-        for (int index = 0; index < left.length; index++) {
-            if (Double.isFinite(left[index]) && Double.isFinite(right[index])) {
-                cleanLeft[output] = left[index];
-                cleanRight[output] = right[index];
-                output++;
+        for (int i = 0; i < length; i++, x += stride, y += stride) {
+            if (Double.isFinite(left[x]) && Double.isFinite(right[y])) {
+                scratch.left[count] = left[x];
+                scratch.right[count] = right[y];
+                count++;
             }
         }
-        return new PairedData(cleanLeft, cleanRight, count);
+        if (count < 2) throw new IllegalArgumentException("fewer than two finite paired observations");
+        return count;
     }
 
     private static void checkFinite(double[] values, String name) {
@@ -673,29 +707,15 @@ public final class Correlation {
         };
     }
 
-    private static double[] column(double[] data, int observations, int variables, int column) {
-        double[] out = new double[observations];
-        BLAS.dcopy(observations, data, column, variables, out, 0, 1);
-        return out;
-    }
-
-    private static double[][] columns(double[] data, int observations, int variables) {
-        double[][] out = new double[variables][];
-        for (int variable = 0; variable < variables; variable++) {
-            out[variable] = column(data, observations, variables, variable);
-        }
-        return out;
-    }
-
     private static double centeredMaxAbs(double[] values, int length, double mean) {
         double max = 0.0;
         for (int index = 0; index < length; index++) max = Math.max(max, Math.abs(values[index] - mean));
         return max;
     }
 
-    private static double sum(double[] values) {
+    private static double sum(double[] values, int length) {
         double total = 0.0;
-        for (double value : values) total += value;
+        for (int i = 0; i < length; i++) total += values[i];
         return total;
     }
 
@@ -722,27 +742,12 @@ public final class Correlation {
         return Math.max(0.0, Math.min(1.0, value));
     }
 
-    private record PairedData(double[] left, double[] right, int length) {
+    private value record PairedData(double[] left, double[] right, int length) {
     }
 
     private record NormalizedMatrix(double[] data, boolean[] valid) {
     }
 
-    private static final class KendallPair {
-        final double left;
-        final double right;
-        int leftRank;
-        int rightRank;
-
-        KendallPair(double left, double right) {
-            this.left = left;
-            this.right = right;
-        }
-    }
-
-    private record RankedPairs(int[] leftRanks, int[] rightRanks, int leftClassCount, int rightClassCount) {
-    }
-
-    private record TieStats(long pairCount, double secondOrder, double thirdOrder) {
+    private value record TieStats(long pairCount, double secondOrder, double thirdOrder, int classes) {
     }
 }

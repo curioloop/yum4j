@@ -32,6 +32,14 @@ public final class Distributions {
         return requireComplement(complement).distribution().ccdf(complement.value());
     }
 
+    public static <D extends Distribution> double logCdf(D distribution, double x) {
+        return requireDistribution(distribution).logCdf(x);
+    }
+
+    public static <D extends Distribution> double logCdf(Complement<D> complement) {
+        return requireComplement(complement).distribution().logCcdf(complement.value());
+    }
+
     public static <D extends Distribution> double quantile(D distribution, double probability) {
         D resolved = requireDistribution(distribution);
         validateProbability(probability);
@@ -65,20 +73,11 @@ public final class Distributions {
     }
 
     public static double hazard(Distribution distribution, double x) {
-        Distribution resolved = requireDistribution(distribution);
-        double survivor = resolved.ccdf(x);
-        double density = resolved.pdf(x);
-        if (density > survivor * Double.MAX_VALUE) {
-            throw new ArithmeticException("Hazard overflow for x=" + x);
-        }
-        if (density == 0.0) {
-            return 0.0;
-        }
-        return density / survivor;
+        return requireDistribution(distribution).hazard(x);
     }
 
     public static double chf(Distribution distribution, double x) {
-        return -Math.log(cdf(complement(requireDistribution(distribution), x)));
+        return -requireDistribution(distribution).logCcdf(x);
     }
 
     public static double coefficientOfVariation(Distribution distribution) {

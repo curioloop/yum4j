@@ -38,6 +38,9 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
         }
+        if (degreesOfFreedom < Double.MIN_NORMAL || Double.isInfinite(x * x / degreesOfFreedom)) {
+            return Math.exp(logPdf(x));
+        }
         return pdfKernel(degreesOfFreedom, x);
     }
 
@@ -160,15 +163,26 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
      */
     @Override
     public double logPdf(double x) {
+        return logPdf(x, studentLogConst(degreesOfFreedom));
+    }
+
+    private double logPdf(double x, double logConst) {
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
         }
-        double logConst = studentLogConst(degreesOfFreedom);
+        if (usesNormalApproximation(degreesOfFreedom)) return Normal.logPdf(x);
         double halfDfP1 = 0.5 * (degreesOfFreedom + 1.0);
-        if (Double.isInfinite(x)) {
-            return Double.NEGATIVE_INFINITY;
+        double ratio = x * x / degreesOfFreedom;
+        double logTerm;
+        if (Double.isInfinite(ratio)) {
+            logTerm = 2.0 * Math.log(Math.abs(x)) - Math.log(degreesOfFreedom);
+        } else if (degreesOfFreedom < Double.MIN_NORMAL) {
+            double z = x / Math.sqrt(degreesOfFreedom);
+            logTerm = Math.log1p(z * z);
+        } else {
+            logTerm = Math.log1p(ratio);
         }
-        return logConst - halfDfP1 * Math.log1p(x * x / degreesOfFreedom);
+        return logConst - halfDfP1 * logTerm;
     }
 
     @Override
@@ -177,15 +191,8 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
             double logConst = studentLogConst(degreesOfFreedom);
-            double halfDfP1 = 0.5 * (degreesOfFreedom + 1.0);
-            double invDf = 1.0 / degreesOfFreedom;
             for (int i = 0; i < n; i++) {
-                double v = x[xOff + i * xStride];
-                if (Double.isInfinite(v)) {
-                    out[outOff + i] = Double.NEGATIVE_INFINITY;
-                } else {
-                    out[outOff + i] = logConst - halfDfP1 * Math.log1p(v * v * invDf);
-                }
+                out[outOff + i] = logPdf(x[xOff + i * xStride], logConst);
             }
         } else {
             ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);
@@ -193,9 +200,9 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
     }
 
     private static double studentLogConst(double df) {
-        return Gamma.lgamma(0.5 * (df + 1.0))
-            - 0.5 * Math.log(df * Math.PI)
-            - Gamma.lgamma(0.5 * df);
+        if (usesNormalApproximation(df)) return Normal.logPdf(0.0);
+        if (df < Double.MIN_NORMAL) return 0.5 * Math.log(df) - Math.log(2.0);
+        return -0.5 * Math.log(df) - Math.log(Beta.beta(0.5 * df, 0.5));
     }
 
     // ---- Sampling overrides ---------------------------------------
@@ -208,6 +215,8 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
     @Override
     public double sample(RandomGenerator g) {
         double z = g.nextGaussian();
+        if (usesNormalApproximation(degreesOfFreedom)) return z;
+        if (0.5 * degreesOfFreedom == 0.0) return Math.copySign(Double.POSITIVE_INFINITY, z);
         double chi = Distribution.nextGamma(g, 0.5 * degreesOfFreedom) * 2.0;
         return z / Math.sqrt(chi / degreesOfFreedom);
     }
@@ -215,11 +224,8 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
     @Override
     public void sample(RandomGenerator g, int n, double[] out, int off, int stride) {
         if (n == 0) return;
-        double halfDf = 0.5 * degreesOfFreedom;
         for (int i = 0; i < n; i++) {
-            double z = g.nextGaussian();
-            double chi = Distribution.nextGamma(g, halfDf) * 2.0;
-            out[off + i * stride] = z / Math.sqrt(chi / degreesOfFreedom);
+            out[off + i * stride] = sample(g);
         }
     }
 
@@ -343,7 +349,7 @@ public value record StudentsTDistribution(double degreesOfFreedom) implements Co
     }
 
     private static void validateDegreesOfFreedom(double degreesOfFreedom) {
-        if (Double.isNaN(degreesOfFreedom) || !(degreesOfFreedom > 0.0 || Double.isInfinite(degreesOfFreedom))) {
+        if (!(degreesOfFreedom > 0.0)) {
             throw new IllegalArgumentException("degreesOfFreedom must be positive or +infinity: " + degreesOfFreedom);
         }
     }

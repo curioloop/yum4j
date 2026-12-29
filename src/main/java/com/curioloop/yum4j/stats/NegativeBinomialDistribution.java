@@ -107,15 +107,28 @@ public value record NegativeBinomialDistribution(double successes, double succes
     }
 
     @Override
+    public double logCdf(double x) {
+        validateX(x);
+        if (x < 0 || successFraction == 0) return Double.NEGATIVE_INFINITY;
+        if (Double.isInfinite(x)) return 0.0;
+        return Beta.logIbeta(successes, Math.floor(x) + 1.0, successFraction);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        if (x < 0 || successFraction == 0) return 0.0;
+        if (Double.isInfinite(x)) return Double.NEGATIVE_INFINITY;
+        return Beta.logIbetac(successes, Math.floor(x) + 1.0, successFraction);
+    }
+
+    @Override
     public double quantile(double probability) {
         validateProbability(probability);
         if (probability == 1.0) {
             throw quantileOverflow("quantile", probability);
         }
         if (probability == 0.0) {
-            return 0.0;
-        }
-        if (probability <= Math.pow(successFraction, successes)) {
             return 0.0;
         }
         if (successFraction == 0.0) {
@@ -132,9 +145,6 @@ public value record NegativeBinomialDistribution(double successes, double succes
         }
         if (probability == 0.0) {
             throw quantileOverflow("quantileUpperTail", probability);
-        }
-        if (probability >= zeroUpperTailProbability()) {
-            return 0.0;
         }
         if (successFraction == 0.0) {
             throw quantileOverflow("quantileUpperTail", probability);
@@ -196,16 +206,6 @@ public value record NegativeBinomialDistribution(double successes, double succes
         if (!Double.isFinite(probability) || probability < 0.0 || probability > 1.0) {
             throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
-    }
-
-    private double zeroUpperTailProbability() {
-        if (successFraction == 0.0) {
-            return 1.0;
-        }
-        if (successFraction == 1.0) {
-            return 0.0;
-        }
-        return -Math.expm1(successes * Math.log(successFraction));
     }
 
     private static ArithmeticException quantileOverflow(String method, double probability) {

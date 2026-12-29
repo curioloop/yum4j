@@ -173,7 +173,8 @@ public value record UniformDistribution(double lower, double upper) implements C
                 final double density = 1.0 / (hi - lo);
                 for (int i = 0; i < n; i++) {
                     double xi = x[xOff + i * xStride];
-                    out[outOff + i] = (Double.isNaN(xi) || xi < lo || xi > hi) ? 0.0 : density;
+                    validateFiniteX(xi);
+                    out[outOff + i] = (xi < lo || xi > hi) ? 0.0 : density;
                 }
             }
             default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);

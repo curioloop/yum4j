@@ -19,9 +19,9 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
         }
     }
 
-    /** Cardinality of the support {@code (hi - lo)}. */
+    /** Cardinality of the support. Throws if the count does not fit in a signed long. */
     public long span() {
-        return hi - lo;
+        return Math.subtractExact(hi, lo);
     }
 
     @Override
@@ -43,7 +43,7 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
         if (k < lo || k >= hi) {
             return 0.0;
         }
-        return 1.0 / (hi - lo);
+        return 1.0 / count(hi - lo);
     }
 
     @Override
@@ -58,43 +58,43 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
             return 1.0;
         }
         long floor = (long) Math.floor(x);
-        return (double) (floor - lo + 1L) / (double) (hi - lo);
+        return count(floor - lo + 1L) / count(hi - lo);
     }
 
     @Override
     public double ccdf(double x) {
-        return 1.0 - cdf(x);
+        if (Double.isNaN(x)) {
+            throw new IllegalArgumentException("x must not be NaN");
+        }
+        if (x < lo) return 1.0;
+        if (x >= hi - 1L) return 0.0;
+        return count(hi - 1L - (long) Math.floor(x)) / count(hi - lo);
+    }
+
+    // A count spanning both signs may exceed Long.MAX_VALUE.
+    private static double count(long difference) {
+        return difference >= 0L ? difference : 0x1.0p63 + (difference & Long.MAX_VALUE);
     }
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
-        if (probability == 0.0) {
-            return lo;
-        }
-        if (probability >= 1.0) {
-            return hi - 1L;
-        }
-        long span = hi - lo;
-        long k = (long) Math.ceil(probability * span) - 1L;
-        if (k < 0L) k = 0L;
-        if (k >= span) k = span - 1L;
-        return lo + k;
+        return StatisticsQuantileSupport.discreteQuantile(this, probability);
     }
 
     @Override
     public double quantileUpperTail(double probability) {
-        return quantile(1.0 - probability);
+        return StatisticsQuantileSupport.discreteUpperTailQuantile(this, probability);
     }
 
     @Override
     public double mean() {
-        return (lo + hi - 1L) / 2.0;
+        if (lo < 0 && hi > 0) return 0.5 * (lo + hi - 1L);
+        return 0.5 * ((double) lo + hi - 1.0);
     }
 
     @Override
     public double variance() {
-        double span = hi - lo;
+        double span = count(hi - lo);
         return (span * span - 1.0) / 12.0;
     }
 
@@ -111,7 +111,7 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
         if (k < lo || k >= hi) {
             return Double.NEGATIVE_INFINITY;
         }
-        return -Math.log((double) (hi - lo));
+        return -Math.log(count(hi - lo));
     }
 
     @Override
@@ -121,7 +121,7 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
             if (n == 0) return;
             final long low = lo;
             final long high = hi;
-            final double logDensity = -Math.log((double) (high - low));
+            final double logDensity = -Math.log(count(high - low));
             for (int i = 0; i < n; i++) {
                 double v = x[xOff + i * xStride];
                 double r;
@@ -140,16 +140,14 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
 
     @Override
     public double sample(RandomGenerator g) {
-        return (double) (lo + g.nextLong(hi - lo));
+        return g.nextLong(lo, hi);
     }
 
     @Override
     public void sample(RandomGenerator g, int n, double[] out, int off, int stride) {
         if (n == 0) return;
-        final long low = lo;
-        final long span = hi - lo;
         for (int i = 0; i < n; i++) {
-            out[off + i * stride] = (double) (low + g.nextLong(span));
+            out[off + i * stride] = g.nextLong(lo, hi);
         }
     }
 
@@ -157,11 +155,5 @@ public value record DiscreteUniformDistribution(long lo, long hi) implements Dis
 
     private static boolean isIntegralPoint(double x) {
         return !Double.isInfinite(x) && x == Math.rint(x);
-    }
-
-    private static void validateProbability(double probability) {
-        if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
-            throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
-        }
     }
 }

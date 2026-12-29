@@ -13,56 +13,89 @@ final class StatisticsQuantileSupport {
     }
 
     static double continuousQuantile(ContinuousDistribution distribution, double probability, double guess) {
-        validateProbability(probability);
-        Double2 range = distribution.range();
-        if (probability == 0.0) {
-            return lowerQuantileEndpoint(range.lower());
-        }
-        if (probability == 1.0) {
-            return upperQuantileEndpoint(range.upper());
-        }
-        return solveContinuousQuantile(distribution, probability, guess, range);
+        return continuousQuantile(distribution, probability, guess, false, Double.NaN);
     }
 
     static double continuousUpperTailQuantile(ContinuousDistribution distribution, double probability, double guess) {
+        return continuousQuantile(distribution, probability, guess, true, Double.NaN);
+    }
+
+    static double continuousQuantile(ContinuousDistribution distribution, double probability, double guess,
+                                     boolean upperTail, double standardDeviation) {
         validateProbability(probability);
         Double2 range = distribution.range();
-        if (probability == 0.0) {
-            return upperQuantileEndpoint(range.upper());
-        }
-        if (probability == 1.0) {
+        if (probability == (upperTail ? 1.0 : 0.0)) {
             return lowerQuantileEndpoint(range.lower());
         }
-        return solveContinuousUpperTailQuantile(distribution, probability, guess, range);
+        if (probability == (upperTail ? 0.0 : 1.0)) {
+            return upperQuantileEndpoint(range.upper());
+        }
+
+        double seed = initialContinuousGuess(distribution, guess, range);
+        double residual = quantileValue(distribution, probability, seed, upperTail);
+        if (residual == 0.0) {
+            return seed;
+        }
+
+        double step = initialStep(distribution, seed, range, standardDeviation);
+        boolean fromBelow = residual < 0.0;
+        double current = seed;
+        for (int index = 0; index < BRACKET_ITERATIONS; index++) {
+            double next = fromBelow ? nextUpper(current, step, range.upper()) : nextLower(current, step, range.lower());
+            double value = quantileValue(distribution, probability, next, upperTail);
+            if (fromBelow ? value >= 0.0 : value <= 0.0) {
+                if (current == next) {
+                    return current;
+                }
+                // The clamped seed is the last point on the starting side of the bracket.
+                return RootIterators.newtonRaphsonIterate(
+                    upperTail ? StatisticsQuantileSupport::upperTailEvaluation : StatisticsQuantileSupport::lowerTailEvaluation,
+                    distribution, probability, new Double2(residual, distribution.pdf(current)),
+                    current, fromBelow ? current : next, fromBelow ? next : current,
+                    ROOT_BITS, ROOT_ITERATIONS, upperTail ? "continuousUpperTailQuantile" : "continuousQuantile"
+                );
+            }
+            current = next;
+            residual = value;
+            step *= 2.0;
+        }
+        throw new ArithmeticException("Unable to bracket continuous quantile root");
     }
 
     static double discreteQuantile(DiscreteDistribution distribution, double probability) {
+        return discreteQuantile(distribution, probability, false);
+    }
+
+    static double discreteUpperTailQuantile(DiscreteDistribution distribution, double probability) {
+        return discreteQuantile(distribution, probability, true);
+    }
+
+    private static double discreteQuantile(DiscreteDistribution distribution, double probability, boolean upperTail) {
         validateProbability(probability);
         Double2 range = distribution.range();
-        Double2 support = distribution.support();
-        if (probability == 0.0) {
+        if (probability == (upperTail ? 1.0 : 0.0)) {
             return lowerQuantileEndpoint(range.lower());
         }
-        if (probability == 1.0) {
+        if (probability == (upperTail ? 0.0 : 1.0)) {
             return upperQuantileEndpoint(range.upper());
         }
 
+        Double2 support = distribution.support();
         long lower = ceilToLong(support.lower());
         long upper = initialDiscreteUpperBound(distribution, support);
-        while (!cdfAtLeast(distribution.cdf(upper), probability)) {
+        while (!reached(distribution, upper, probability, upperTail)) {
             if (upper == Long.MAX_VALUE) {
                 return Double.POSITIVE_INFINITY;
             }
-            long nextUpper = upper >= Long.MAX_VALUE / 2L ? Long.MAX_VALUE : upper * 2L;
-            if (nextUpper <= upper) {
-                nextUpper = Long.MAX_VALUE;
-            }
-            upper = nextUpper;
+            lower = upper + 1L;
+            upper = upper >= Long.MAX_VALUE / 2L ? Long.MAX_VALUE : upper * 2L;
         }
 
+        // The upper bound qualifies and all points below lower fail, including
+        // on flat stretches. Keep equality on the left of the split.
         while (lower < upper) {
-            long midpoint = lower + (upper - lower) / 2L;
-            if (cdfAtLeast(distribution.cdf(midpoint), probability)) {
+            long midpoint = lower + ((upper - lower) >>> 1);
+            if (reached(distribution, midpoint, probability, upperTail)) {
                 upper = midpoint;
             } else {
                 lower = midpoint + 1L;
@@ -71,184 +104,32 @@ final class StatisticsQuantileSupport {
         return lower;
     }
 
-    static double discreteUpperTailQuantile(DiscreteDistribution distribution, double probability) {
-        validateProbability(probability);
-        if (probability == 0.0) {
-            return upperQuantileEndpoint(distribution.range().upper());
+    static boolean reached(DiscreteDistribution distribution, double x, double probability, boolean upperTail) {
+        if (probability <= 0.5) {
+            return upperTail ? distribution.ccdf(x) <= probability : distribution.cdf(x) >= probability;
         }
-        if (probability == 1.0) {
-            return lowerQuantileEndpoint(distribution.range().lower());
+        double target = 1.0 - probability;
+        double tail = upperTail ? distribution.cdf(x) : distribution.ccdf(x);
+        if (upperTail ? tail >= target : tail <= target) {
+            return true;
         }
-        return discreteQuantile(distribution, 1.0 - probability);
+        // Independent evaluations can round opposite ways at an exact jump.
+        // Never let a rounded, nearly unit CDF mask a far-tail difference.
+        return Math.abs(tail - target) <= 16.0 * Math.ulp(target)
+            && (upperTail ? distribution.ccdf(x) : distribution.cdf(x)) == probability;
     }
 
-    private static double solveContinuousQuantile(ContinuousDistribution distribution,
-                                                  double probability,
-                                                  double guess,
-                                                  Double2 range) {
-        double seed = initialContinuousGuess(distribution, guess, range);
-        double valueAtSeed = quantileValue(distribution, probability, seed);
-        if (valueAtSeed == 0.0) {
-            return seed;
-        }
-
-        double step = initialStep(distribution, seed, range);
-        return valueAtSeed < 0.0
-            ? solveContinuousQuantileFromBelow(distribution, probability, seed, step, range.upper())
-            : solveContinuousQuantileFromAbove(distribution, probability, seed, step, range.lower());
+    private static double quantileValue(ContinuousDistribution distribution, double probability,
+                                        double x, boolean upperTail) {
+        return upperTail ? probability - distribution.ccdf(x) : distribution.cdf(x) - probability;
     }
 
-    private static double solveContinuousUpperTailQuantile(ContinuousDistribution distribution,
-                                                           double probability,
-                                                           double guess,
-                                                           Double2 range) {
-        double seed = initialContinuousGuess(distribution, guess, range);
-        double valueAtSeed = upperTailQuantileValue(distribution, probability, seed);
-        if (valueAtSeed == 0.0) {
-            return seed;
-        }
-
-        double step = initialStep(distribution, seed, range);
-        return valueAtSeed < 0.0
-            ? solveContinuousUpperTailQuantileFromBelow(distribution, probability, seed, step, range.upper())
-            : solveContinuousUpperTailQuantileFromAbove(distribution, probability, seed, step, range.lower());
+    private static Double2 lowerTailEvaluation(ContinuousDistribution distribution, double probability, double x) {
+        return new Double2(distribution.cdf(x) - probability, distribution.pdf(x));
     }
 
-    private static double solveContinuousQuantileFromBelow(ContinuousDistribution distribution,
-                                                           double probability,
-                                                           double seed,
-                                                           double step,
-                                                           double upperBound) {
-        double lower = seed;
-        double upper = seed;
-        double nextStep = step;
-        for (int index = 0; index < BRACKET_ITERATIONS; index++) {
-            upper = nextUpper(lower, nextStep, upperBound);
-            double value = quantileValue(distribution, probability, upper);
-            if (value >= 0.0) {
-                return solveBracketedContinuousQuantile(
-                    new ContinuousQuantileFunction(distribution, probability),
-                    seed,
-                    lower,
-                    upper,
-                    "continuousQuantile"
-                );
-            }
-            lower = upper;
-            nextStep *= 2.0;
-        }
-        throw new ArithmeticException("Unable to bracket continuous quantile root");
-    }
-
-    private static double solveContinuousQuantileFromAbove(ContinuousDistribution distribution,
-                                                           double probability,
-                                                           double seed,
-                                                           double step,
-                                                           double lowerBound) {
-        double lower = seed;
-        double upper = seed;
-        double nextStep = step;
-        for (int index = 0; index < BRACKET_ITERATIONS; index++) {
-            lower = nextLower(upper, nextStep, lowerBound);
-            double value = quantileValue(distribution, probability, lower);
-            if (value <= 0.0) {
-                return solveBracketedContinuousQuantile(
-                    new ContinuousQuantileFunction(distribution, probability),
-                    seed,
-                    lower,
-                    upper,
-                    "continuousQuantile"
-                );
-            }
-            upper = lower;
-            nextStep *= 2.0;
-        }
-        throw new ArithmeticException("Unable to bracket continuous quantile root");
-    }
-
-    private static double solveContinuousUpperTailQuantileFromBelow(ContinuousDistribution distribution,
-                                                                    double probability,
-                                                                    double seed,
-                                                                    double step,
-                                                                    double upperBound) {
-        double lower = seed;
-        double upper = seed;
-        double nextStep = step;
-        for (int index = 0; index < BRACKET_ITERATIONS; index++) {
-            upper = nextUpper(lower, nextStep, upperBound);
-            double value = upperTailQuantileValue(distribution, probability, upper);
-            if (value >= 0.0) {
-                return solveBracketedContinuousQuantile(
-                    new ContinuousUpperTailQuantileFunction(distribution, probability),
-                    seed,
-                    lower,
-                    upper,
-                    "continuousUpperTailQuantile"
-                );
-            }
-            lower = upper;
-            nextStep *= 2.0;
-        }
-        throw new ArithmeticException("Unable to bracket continuous quantile root");
-    }
-
-    private static double solveContinuousUpperTailQuantileFromAbove(ContinuousDistribution distribution,
-                                                                    double probability,
-                                                                    double seed,
-                                                                    double step,
-                                                                    double lowerBound) {
-        double lower = seed;
-        double upper = seed;
-        double nextStep = step;
-        for (int index = 0; index < BRACKET_ITERATIONS; index++) {
-            lower = nextLower(upper, nextStep, lowerBound);
-            double value = upperTailQuantileValue(distribution, probability, lower);
-            if (value <= 0.0) {
-                return solveBracketedContinuousQuantile(
-                    new ContinuousUpperTailQuantileFunction(distribution, probability),
-                    seed,
-                    lower,
-                    upper,
-                    "continuousUpperTailQuantile"
-                );
-            }
-            upper = lower;
-            nextStep *= 2.0;
-        }
-        throw new ArithmeticException("Unable to bracket continuous quantile root");
-    }
-
-    private static double solveBracketedContinuousQuantile(RootIterators.FirstOrderFunction function,
-                                                           double seed,
-                                                           double lower,
-                                                           double upper,
-                                                           String functionName) {
-        if (lower == upper) {
-            return lower;
-        }
-
-        double clampedGuess = Math.min(Math.max(seed, lower), upper);
-        return RootIterators.newtonRaphsonIterate(
-            function,
-            clampedGuess,
-            lower,
-            upper,
-            ROOT_BITS,
-            ROOT_ITERATIONS,
-            functionName
-        );
-    }
-
-    private static double quantileValue(ContinuousDistribution distribution,
-                                        double probability,
-                                        double x) {
-        return distribution.cdf(x) - probability;
-    }
-
-    private static double upperTailQuantileValue(ContinuousDistribution distribution,
-                                                 double probability,
-                                                 double x) {
-        return probability - distribution.ccdf(x);
+    private static Double2 upperTailEvaluation(ContinuousDistribution distribution, double probability, double x) {
+        return new Double2(probability - distribution.ccdf(x), distribution.pdf(x));
     }
 
     private static double initialContinuousGuess(ContinuousDistribution distribution,
@@ -278,15 +159,15 @@ final class StatisticsQuantileSupport {
 
     private static double initialStep(ContinuousDistribution distribution,
                                       double seed,
-                                      Double2 range) {
-        double step = 1.0;
-        try {
-            double standardDeviation = distribution.standardDeviation();
-            if (Double.isFinite(standardDeviation) && standardDeviation > 0.0) {
-                step = standardDeviation;
+                                      Double2 range,
+                                      double standardDeviation) {
+        if (Double.isNaN(standardDeviation)) {
+            try {
+                standardDeviation = distribution.standardDeviation();
+            } catch (ArithmeticException ignored) {
             }
-        } catch (ArithmeticException ignored) {
         }
+        double step = Double.isFinite(standardDeviation) && standardDeviation > 0.0 ? standardDeviation : 1.0;
         if (Double.isFinite(seed)) {
             step = Math.max(step, Math.max(Math.ulp(seed) * 16.0, Math.abs(seed) * 0.25));
         }
@@ -319,7 +200,7 @@ final class StatisticsQuantileSupport {
     }
 
     private static long initialDiscreteUpperBound(DiscreteDistribution distribution, Double2 support) {
-        if (Double.isFinite(support.upper())) {
+        if (support.upper() < Double.MAX_VALUE) {
             return floorToLong(support.upper());
         }
         long lower = ceilToLong(support.lower());
@@ -358,63 +239,6 @@ final class StatisticsQuantileSupport {
         if (Double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
             throw new IllegalArgumentException("probability must be in [0, 1]: " + probability);
         }
-    }
-
-    private static final class ContinuousQuantileFunction implements RootIterators.FirstOrderFunction {
-
-        private final ContinuousDistribution distribution;
-        private final double probability;
-
-        private ContinuousQuantileFunction(ContinuousDistribution distribution, double probability) {
-            this.distribution = distribution;
-            this.probability = probability;
-        }
-
-        @Override
-        public void evaluate(double x, double[] evaluation) {
-            fillQuantileEvaluation(distribution, probability, x, evaluation);
-        }
-    }
-
-    private static final class ContinuousUpperTailQuantileFunction implements RootIterators.FirstOrderFunction {
-
-        private final ContinuousDistribution distribution;
-        private final double probability;
-
-        private ContinuousUpperTailQuantileFunction(ContinuousDistribution distribution, double probability) {
-            this.distribution = distribution;
-            this.probability = probability;
-        }
-
-        @Override
-        public void evaluate(double x, double[] evaluation) {
-            fillUpperTailQuantileEvaluation(distribution, probability, x, evaluation);
-        }
-    }
-
-    private static void fillQuantileEvaluation(ContinuousDistribution distribution,
-                                               double probability,
-                                               double x,
-                                               double[] evaluation) {
-        double value = quantileValue(distribution, probability, x);
-        double density = distribution.pdf(x);
-        evaluation[0] = value;
-        evaluation[1] = density;
-    }
-
-    private static void fillUpperTailQuantileEvaluation(ContinuousDistribution distribution,
-                                                        double probability,
-                                                        double x,
-                                                        double[] evaluation) {
-        double value = upperTailQuantileValue(distribution, probability, x);
-        double density = distribution.pdf(x);
-        evaluation[0] = value;
-        evaluation[1] = density;
-    }
-
-    private static boolean cdfAtLeast(double cdf, double probability) {
-        double tolerance = Math.max(1.0e-12, Math.max(Math.ulp(probability), Math.ulp(cdf)) * 8.0);
-        return cdf + tolerance >= probability;
     }
 
     private static double lowerQuantileEndpoint(double lower) {

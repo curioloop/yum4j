@@ -14,17 +14,17 @@ public value record NormalDistribution(double mean, double standardDeviation) im
     /** -0.5 * log(2π) */
     private static final double LOG_INV_SQRT_2PI = -0.5 * Math.log(2.0 * Math.PI);
 
-    /** 1 / √(2π) */
-    private static final double INV_SQRT_2PI = 1.0 / Math.sqrt(2.0 * Math.PI);
-
     public NormalDistribution() {
         this(0.0, 1.0);
     }
 
     public NormalDistribution {
-        if (!(standardDeviation > 0.0)) {
+        if (!Double.isFinite(mean)) {
+            throw new IllegalArgumentException("mean must be finite: " + mean);
+        }
+        if (!(standardDeviation > 0.0) || !Double.isFinite(standardDeviation)) {
             throw new IllegalArgumentException(
-                "standardDeviation must be greater than 0.0: " + standardDeviation
+                "standardDeviation must be finite and greater than 0.0: " + standardDeviation
             );
         }
     }
@@ -48,7 +48,9 @@ public value record NormalDistribution(double mean, double standardDeviation) im
     }
 
     public double pdf(double x) {
-        return Normal.pdf(standardize(x)) / standardDeviation;
+        double density = Normal.pdf(standardize(x));
+        return density < Double.MIN_NORMAL && standardDeviation < 1.0
+            ? Math.exp(logPdf(x)) : density / standardDeviation;
     }
 
     public double cdf(double x) {
@@ -57,6 +59,23 @@ public value record NormalDistribution(double mean, double standardDeviation) im
 
     public double ccdf(double x) {
         return Normal.ccdf(standardize(x));
+    }
+
+    @Override
+    public double logCdf(double x) {
+        return Normal.logCdf(standardize(x));
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        return Normal.logCdf(-standardize(x));
+    }
+
+    @Override
+    public double hazard(double x) {
+        double z = standardize(x);
+        if (z < 0.0) return ContinuousDistribution.super.hazard(x);
+        return (1.0 / Normal.millsRatio(z)) / standardDeviation;
     }
 
     public double quantile(double probability) {
@@ -118,20 +137,17 @@ public value record NormalDistribution(double mean, double standardDeviation) im
         if (n == 0) return;
         final double mu = mean;
         final double sigma = standardDeviation;
-        final double invSigma = 1.0 / sigma;
         switch (metric) {
             case LOG_PDF -> {
                 final double logNormaliser = LOG_INV_SQRT_2PI - Math.log(sigma);
                 for (int i = 0; i < n; i++) {
-                    double z = (x[xOff + i * xStride] - mu) * invSigma;
+                    double z = (x[xOff + i * xStride] - mu) / sigma;
                     out[outOff + i] = logNormaliser - 0.5 * z * z;
                 }
             }
             case PDF -> {
-                final double normaliser = INV_SQRT_2PI / sigma;
                 for (int i = 0; i < n; i++) {
-                    double z = (x[xOff + i * xStride] - mu) * invSigma;
-                    out[outOff + i] = normaliser * Math.exp(-0.5 * z * z);
+                    out[outOff + i] = pdf(x[xOff + i * xStride]);
                 }
             }
             default -> ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);

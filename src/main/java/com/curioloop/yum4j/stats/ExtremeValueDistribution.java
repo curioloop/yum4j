@@ -85,6 +85,19 @@ public value record ExtremeValueDistribution(double location, double scale) impl
     }
 
     @Override
+    public double logCdf(double x) {
+        validateX(x);
+        return -Math.exp((location - x) / scale);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        double z = (location - x) / scale;
+        return z < -38.0 ? z : ContinuousDistribution.super.logCcdf(x);
+    }
+
+    @Override
     public double quantile(double probability) {
         validateProbability(probability);
         if (probability == 0.0) {

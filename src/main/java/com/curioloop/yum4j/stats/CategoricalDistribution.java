@@ -16,8 +16,8 @@ import java.util.random.RandomGenerator;
  *
  * <h3>Lazy accessors</h3>
  *
- * <p>{@link #logProbs()} and the cumulative array used by
- * {@link #cdf(double)} / {@link #quantile(double)} are computed on the
+ * <p>{@link #logProbs()} and the prefix and suffix arrays used by
+ * {@link #cdf(double)} / {@link #ccdf(double)} are computed on the
  * first access and cached. This makes the category-count-independent
  * methods ({@link #pdf}, {@link #sample}, {@link #mean}, {@link #variance})
  * fully constant-time while keeping construction cheap.
@@ -42,11 +42,11 @@ public final class CategoricalDistribution implements DiscreteDistribution {
     // Lazy caches (volatile for safe publication under benign races).
     private volatile double[] logProbsCache;
     private volatile double[] cumulativeCache;
+    private volatile double[] suffixCache;
 
     /**
      * @param probs non-negative weights; at least one positive. The
-     *              array is defensively copied and normalised so that
-     *              {@link #probs()} sums to one.
+     *              array is retained if already normalised. Do not modify it.
      */
     public CategoricalDistribution(double[] probs) {
         if (probs == null) {
@@ -71,10 +71,18 @@ public final class CategoricalDistribution implements DiscreteDistribution {
                 "probs must have at least one positive weight; sum=" + sum
             );
         }
-        double[] normalised = new double[k];
-        double invSum = 1.0 / sum;
-        for (int i = 0; i < k; i++) {
-            normalised[i] = probs[i] * invSum;
+        double[] normalised = probs;
+        if (sum != 1.0) {
+            normalised = new double[k];
+            double divisor = 1.0;
+            if (Double.isInfinite(sum)) {
+                divisor = Double.MAX_VALUE;
+                sum = 0.0;
+                for (double p : probs) sum += p / divisor;
+            }
+            for (int i = 0; i < k; i++) {
+                normalised[i] = (probs[i] / divisor) / sum;
+            }
         }
         this.probs = normalised;
 
@@ -129,17 +137,13 @@ public final class CategoricalDistribution implements DiscreteDistribution {
         return probs.length;
     }
 
-    /** Defensive copy of the normalised probability vector. */
+    /** Internal normalised probabilities. Do not modify: the alias table and caches depend on them. */
     public double[] probs() {
-        return probs.clone();
+        return probs;
     }
 
-    /** Lazily cached element-wise {@code log(probs())}. */
+    /** Lazily cached element-wise {@code log(probs())}. Do not modify the returned array. */
     public double[] logProbs() {
-        return logProbsInternal().clone();
-    }
-
-    private double[] logProbsInternal() {
         double[] cached = logProbsCache;
         if (cached != null) {
             return cached;
@@ -208,13 +212,25 @@ public final class CategoricalDistribution implements DiscreteDistribution {
 
     @Override
     public double ccdf(double x) {
-        return 1.0 - cdf(x);
+        if (Double.isNaN(x)) {
+            throw new IllegalArgumentException("x must not be NaN");
+        }
+        if (x < 0.0) return 1.0;
+        if (x >= probs.length - 1) return 0.0;
+        double[] suffix = suffixCache;
+        if (suffix == null) {
+            suffix = new double[probs.length];
+            for (int i = probs.length - 2; i >= 0; i--) {
+                suffix[i] = Math.min(1.0, suffix[i + 1] + probs[i + 1]);
+            }
+            suffixCache = suffix;
+        }
+        return suffix[(int) x];
     }
 
     @Override
     public double quantile(double probability) {
         validateProbability(probability);
-        double[] cum = cumulativeInternal();
         if (probability == 0.0) {
             // Find the smallest index with non-zero probability.
             for (int i = 0; i < probs.length; i++) {
@@ -222,25 +238,13 @@ public final class CategoricalDistribution implements DiscreteDistribution {
             }
             return 0.0;
         }
-        if (probability >= 1.0) {
-            return probs.length - 1.0;
-        }
-        // Binary search for the first index whose cumulative >= probability.
-        int lo = 0, hi = cum.length - 1;
-        while (lo < hi) {
-            int mid = (lo + hi) >>> 1;
-            if (cum[mid] >= probability) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        return lo;
+        return StatisticsQuantileSupport.discreteQuantile(this, probability);
     }
 
     @Override
     public double quantileUpperTail(double probability) {
-        return quantile(1.0 - probability);
+        return probability == 1.0 ? quantile(0.0)
+            : StatisticsQuantileSupport.discreteUpperTailQuantile(this, probability);
     }
 
     @Override
@@ -276,7 +280,7 @@ public final class CategoricalDistribution implements DiscreteDistribution {
         if (k < 0 || k >= probs.length) {
             return Double.NEGATIVE_INFINITY;
         }
-        return logProbsInternal()[k];
+        return logProbs()[k];
     }
 
     @Override
@@ -284,7 +288,7 @@ public final class CategoricalDistribution implements DiscreteDistribution {
                             double[] out, int outOff) {
         if (metric == Metric.LOG_PDF) {
             if (n == 0) return;
-            final double[] lp = logProbsInternal();
+            final double[] lp = logProbs();
             final int K = lp.length;
             for (int i = 0; i < n; i++) {
                 double v = x[xOff + i * xStride];

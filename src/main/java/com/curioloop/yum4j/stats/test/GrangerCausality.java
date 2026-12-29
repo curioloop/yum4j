@@ -71,6 +71,29 @@ public record GrangerCausality(Lag[] lags) {
 
     private static Lag testLag(double[] x, int n, int lag) {
         int rows = n - lag;
+        int columns = 2 * lag + 1;
+        int stride = columns + 1;
+        double[] augmented = new double[rows * stride];
+        for (int i = 0; i < rows; i++) {
+            int base = i * stride;
+            int t = i + lag;
+            for (int j = 1; j <= lag; j++) {
+                augmented[base + j - 1] = x[(t - j) * 2];
+                augmented[base + lag + j] = x[(t - j) * 2 + 1];
+            }
+            augmented[base + lag] = 1.0;
+            augmented[base + columns] = x[t * 2];
+        }
+        NestedQr qr = NestedQr.factor(augmented, rows, columns);
+        if (qr == null) return testLagPinv(x, n, lag);
+        double restricted = qr.ssr(lag + 1);
+        double unrestricted = qr.ssr(columns);
+        double lr = -2.0 * (NestedQr.logLike(rows, restricted) - NestedQr.logLike(rows, unrestricted));
+        return result(lag, rows, columns, restricted, unrestricted, lr);
+    }
+
+    private static Lag testLagPinv(double[] x, int n, int lag) {
+        int rows = n - lag;
         double[] y = new double[rows];
         double[] restrictedX = new double[rows * (lag + 1)];
         double[] unrestrictedX = new double[rows * (2 * lag + 1)];
@@ -91,12 +114,16 @@ public record GrangerCausality(Lag[] lags) {
         var restricted = Regressor.ols(y, restrictedX, rows, lag + 1, PINV, FITNESS);
         var unrestricted = Regressor.ols(y, unrestrictedX, rows, 2 * lag + 1, PINV, FITNESS);
         checkFeasible(y, rows, restrictedX, lag, unrestrictedX, 2 * lag, restricted.ssr(), unrestricted.ssr());
-        int dfDenom = rows - unrestricted.rank();
-        double ssrF = TestSupport.restrictedF(restricted.ssr(), unrestricted.ssr(), lag, rows, unrestricted.rank());
-        double ssrFP = Double.isFinite(ssrF) && dfDenom > 0 ? new FisherFDistribution(lag, dfDenom).ccdf(ssrF) : Double.NaN;
-        double ssrChi2 = restricted.nObs() * (restricted.ssr() - unrestricted.ssr()) / unrestricted.ssr();
-        double ssrChi2P = new ChiSquareDistribution(lag).ccdf(ssrChi2);
         double lr = -2.0 * (restricted.logLike() - unrestricted.logLike());
+        return result(lag, rows, unrestricted.rank(), restricted.ssr(), unrestricted.ssr(), lr);
+    }
+
+    private static Lag result(int lag, int rows, int rank, double restricted, double unrestricted, double lr) {
+        int dfDenom = rows - rank;
+        double ssrF = TestSupport.restrictedF(restricted, unrestricted, lag, rows, rank);
+        double ssrFP = Double.isFinite(ssrF) && dfDenom > 0 ? new FisherFDistribution(lag, dfDenom).ccdf(ssrF) : Double.NaN;
+        double ssrChi2 = rows * (restricted - unrestricted) / unrestricted;
+        double ssrChi2P = new ChiSquareDistribution(lag).ccdf(ssrChi2);
         double lrP = new ChiSquareDistribution(lag).ccdf(lr);
         return new Lag(lag, ssrF, ssrFP, dfDenom, lag,
                 ssrChi2, ssrChi2P, lag,

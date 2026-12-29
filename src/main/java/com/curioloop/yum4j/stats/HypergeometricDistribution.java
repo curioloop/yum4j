@@ -88,7 +88,7 @@ public value record HypergeometricDistribution(long defective, long sampleCount,
         if (Double.isInfinite(x) || x >= upper) {
             return 1.0;
         }
-        return cdfAt((long) Math.floor(x));
+        return tailProbability((long) Math.floor(x), false);
     }
 
     @Override
@@ -102,7 +102,7 @@ public value record HypergeometricDistribution(long defective, long sampleCount,
         if (Double.isInfinite(x) || x >= upper) {
             return 0.0;
         }
-        return ccdfAt((long) Math.floor(x));
+        return tailProbability((long) Math.floor(x), true);
     }
 
     @Override
@@ -172,69 +172,31 @@ public value record HypergeometricDistribution(long defective, long sampleCount,
             * (totalValue - defectiveValue) * (totalValue - sampleCountValue));
     }
 
-    private double cdfAt(long x) {
-        long lower = lowerSupport();
-        long upper = upperSupport();
-        if (x < lower) {
-            return 0.0;
-        }
-        if (x >= upper) {
-            return 1.0;
-        }
-        if (x - lower <= upper - x) {
-            return clampProbability(lowerTailProbability(x));
-        }
-        return clampProbability(1.0 - upperTailProbability(x));
+    private double tailProbability(long x, boolean upperTail) {
+        // Scale all masses by the modal mass: starting at either endpoint
+        // can underflow to zero before the recurrence even reaches the bulk.
+        long center = Math.clamp((long) mode(), lowerSupport(), upperSupport());
+        double totalWeight = 1.0 + outwardSum(center, center, false) + outwardSum(center, center, true);
+        boolean right = x >= center;
+        double tail = outwardSum(center, right ? x : x + 1L, right) / totalWeight;
+        return right == upperTail ? tail : 1.0 - tail;
     }
 
-    private double ccdfAt(long x) {
-        long lower = lowerSupport();
-        long upper = upperSupport();
-        if (x < lower) {
-            return 1.0;
-        }
-        if (x >= upper) {
-            return 0.0;
-        }
-        if (x - lower <= upper - x) {
-            return clampProbability(1.0 - lowerTailProbability(x));
-        }
-        return clampProbability(upperTailProbability(x));
-    }
-
-    private double lowerTailProbability(long upperInclusive) {
-        long lower = lowerSupport();
-        double term = pdfAt(lower);
+    private double outwardSum(long center, long exclusive, boolean right) {
+        long end = right ? upperSupport() : lowerSupport();
+        long step = right ? 1L : -1L;
+        double term = 1.0;
         double sum = 0.0;
         double compensation = 0.0;
-        double adjusted = term - compensation;
-        double updated = sum + adjusted;
-        compensation = (updated - sum) - adjusted;
-        sum = updated;
-        for (long value = lower; value < upperInclusive; value++) {
-            term *= forwardRatio(value);
-            adjusted = term - compensation;
-            updated = sum + adjusted;
-            compensation = (updated - sum) - adjusted;
-            sum = updated;
-        }
-        return sum;
-    }
-
-    private double upperTailProbability(long lowerExclusive) {
-        long upper = upperSupport();
-        double term = pdfAt(upper);
-        double sum = 0.0;
-        double compensation = 0.0;
-        for (long value = upper; value > lowerExclusive; value--) {
+        for (long value = center; value != end; value += step) {
+            term *= right ? forwardRatio(value) : backwardRatio(value);
+            if (term == 0.0) break;
+            if (right ? value < exclusive : value > exclusive) continue;
             double adjusted = term - compensation;
             double updated = sum + adjusted;
+            if (updated == sum && term < Math.ulp(sum) * 0.01) break;
             compensation = (updated - sum) - adjusted;
             sum = updated;
-            if (value == lowerSupport()) {
-                break;
-            }
-            term *= backwardRatio(value);
         }
         return sum;
     }
@@ -255,7 +217,7 @@ public value record HypergeometricDistribution(long defective, long sampleCount,
     }
 
     private double backwardRatio(long x) {
-        return (x * (total - defective - sampleCount + x))
+        return ((double) x * (total - defective - sampleCount + x))
             / ((defective - x + 1.0) * (sampleCount - x + 1.0));
     }
 
@@ -277,16 +239,6 @@ public value record HypergeometricDistribution(long defective, long sampleCount,
 
     private static boolean isIntegralPoint(double x) {
         return x >= Long.MIN_VALUE && x <= Long.MAX_VALUE && x == Math.rint(x);
-    }
-
-    private static double clampProbability(double value) {
-        if (value <= 0.0) {
-            return 0.0;
-        }
-        if (value >= 1.0) {
-            return 1.0;
-        }
-        return value;
     }
 
     private static void validateX(double x) {

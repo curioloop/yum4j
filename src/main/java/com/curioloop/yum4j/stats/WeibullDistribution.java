@@ -91,6 +91,28 @@ public value record WeibullDistribution(double shape, double scale) implements C
     }
 
     @Override
+    public double logCcdf(double x) {
+        validateX(x);
+        return -Math.pow(x / scale, shape);
+    }
+
+    @Override
+    public double hazard(double x) {
+        validateX(x);
+        if (x == 0.0) return ContinuousDistribution.super.hazard(x);
+        double ratio = x / scale;
+        double rate = shape / scale;
+        double power = Math.pow(ratio, shape - 1.0);
+        if (shape == 1.0) return rate;
+        if (Double.isFinite(ratio) && ratio >= Double.MIN_NORMAL
+            && Double.isFinite(rate) && rate >= Double.MIN_NORMAL
+            && Double.isFinite(power) && power >= Double.MIN_NORMAL) return rate * power;
+        double logRatio = ratio >= Double.MIN_NORMAL && Double.isFinite(ratio)
+            ? Math.log(ratio) : Math.log(x) - Math.log(scale);
+        return Math.exp(Math.log(shape) - Math.log(scale) + (shape - 1.0) * logRatio);
+    }
+
+    @Override
     public double quantile(double probability) {
         validateProbability(probability);
         if (probability == 1.0) {

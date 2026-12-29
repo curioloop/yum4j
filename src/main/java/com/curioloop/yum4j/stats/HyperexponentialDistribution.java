@@ -5,14 +5,15 @@ import com.curioloop.yum4j.math.Double2;
 import java.util.Arrays;
 import java.util.Objects;
 
-/** Boost-style hyperexponential distribution object with unified PDF/CDF/quantile access. */
+/**
+ * Boost-style hyperexponential distribution.
+ * The accessors expose internal arrays. Treat them and any arrays passed to the
+ * constructor as read-only: rates and already normalised weights are retained.
+ */
 public value record HyperexponentialDistribution(double[] probabilities, double[] rates) implements ContinuousDistribution {
 
-    private static final double[] SINGLE_PHASE_DEFAULT_PROBABILITIES = {1.0};
-    private static final double[] SINGLE_PHASE_DEFAULT_RATES = {1.0};
-
     public HyperexponentialDistribution() {
-        this(SINGLE_PHASE_DEFAULT_PROBABILITIES, SINGLE_PHASE_DEFAULT_RATES);
+        this(new double[]{1.0}, new double[]{1.0});
     }
 
     public HyperexponentialDistribution(double[] rates) {
@@ -31,9 +32,9 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
                     + ", rates=" + rates.length
             );
         }
-        this.probabilities = normalize(probabilities.clone());
-        this.rates = rates.clone();
-        validateRates(this.rates);
+        this.probabilities = normalize(probabilities);
+        validateRates(rates);
+        this.rates = rates;
     }
 
     public int numPhases() {
@@ -74,17 +75,27 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
      */
     @Override
     public double logPdf(double x) {
+        return logMixture(x, true);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        double p = cdf(x);
+        return p < 0.5 ? Math.log1p(-p) : logMixture(x, false);
+    }
+
+    private double logMixture(double x, boolean density) {
         validateX(x);
         if (x == Double.POSITIVE_INFINITY) {
             return Double.NEGATIVE_INFINITY;
         }
         int k = rates.length;
-        // Compute per-phase log-weight: log(p[i] · λ[i]) - λ[i]·x.
+        // Only the density includes a factor of the rate in each term.
         double max = Double.NEGATIVE_INFINITY;
         double[] terms = new double[k];
         for (int i = 0; i < k; i++) {
             double logWeight = probabilities[i] > 0.0
-                ? Math.log(probabilities[i]) + Math.log(rates[i]) - rates[i] * x
+                ? Math.log(probabilities[i]) + (density ? Math.log(rates[i]) : 0.0) - rates[i] * x
                 : Double.NEGATIVE_INFINITY;
             terms[i] = logWeight;
             if (logWeight > max) max = logWeight;
@@ -248,7 +259,7 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
             throw new IllegalArgumentException("rates must not be empty");
         }
         double[] weights = new double[length];
-        Arrays.fill(weights, 1.0);
+        Arrays.fill(weights, 1.0 / length);
         return weights;
     }
 
@@ -264,13 +275,13 @@ public value record HyperexponentialDistribution(double[] probabilities, double[
             throw new IllegalArgumentException("probability weights must have a finite positive sum");
         }
 
-        double normalizedSum = 0.0;
-        for (int index = 0; index < weights.length - 1; index++) {
-            weights[index] /= sum;
-            normalizedSum += weights[index];
+        if (sum == 1.0) return weights;
+        // Subtracting the other weights from one can erase a small final phase.
+        double[] normalized = new double[weights.length];
+        for (int index = 0; index < weights.length; index++) {
+            normalized[index] = weights[index] / sum;
         }
-        weights[weights.length - 1] = 1.0 - normalizedSum;
-        return weights;
+        return normalized;
     }
 
     private static void validateRates(double[] rates) {

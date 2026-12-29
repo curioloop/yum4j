@@ -11,7 +11,8 @@ import java.util.random.RandomGenerator;
  * for {@code a} to indicate a one-sided {@code (-infinity, b]} interval,
  * and {@link Double#POSITIVE_INFINITY} for {@code b} for {@code [a, +infinity)}.
  *
- * <p>Sampling uses the Robert (1995) rejection algorithm:
+ * <p>Sampling uses uniform rejection on narrow intervals and otherwise
+ * the Robert (1995) rejection algorithm:
  * <ul>
  *   <li>When both bounds are infinite, falls back to a plain
  *       {@link RandomGenerator#nextGaussian()} draw (trivial case).</li>
@@ -24,9 +25,6 @@ import java.util.random.RandomGenerator;
  *       reflects the {@code alpha > 0} branch: draws on
  *       {@code [-beta, -alpha]} then negates.</li>
  * </ul>
- *
- * <p>This is the branch-for-branch form used by the reference
- * {@code particles.distributions.TruncNormal} fixtures.
  */
 public value record TruncatedNormalDistribution(double mu, double sigma, double a, double b)
     implements ContinuousDistribution {
@@ -60,22 +58,48 @@ public value record TruncatedNormalDistribution(double mu, double sigma, double 
         return (b - mu) / sigma;
     }
 
-    /** Log of the normalising mass {@code Phi(beta) - Phi(alpha)}. */
-    private double logZ() {
-        double alpha = alpha();
-        double beta = beta();
-        double phiA = Double.isInfinite(alpha) && alpha < 0.0 ? 0.0 : Normal.cdf(alpha);
-        double phiB = Double.isInfinite(beta) && beta > 0.0 ? 1.0 : Normal.cdf(beta);
-        double z = phiB - phiA;
-        return Math.log(z);
+    // Gauss-Legendre nodes and weights on [0, 1].
+    private static final double[] NODES = {
+        .019855071751231884, .10166676129318663, .2372337950418355, .4082826787521751,
+        .5917173212478249, .7627662049581645, .8983332387068134, .9801449282487681
+    };
+    private static final double[] WEIGHTS = {
+        .05061426814518813, .11119051722668724, .15685332293894365, .18134189168918099,
+        .18134189168918099, .15685332293894365, .11119051722668724, .05061426814518813
+    };
+
+    private boolean narrow(double lo, double hi) {
+        double width = (hi - lo) / sigma;
+        double peak = Math.clamp(mu, lo, hi);
+        return width * (1.0 + Math.abs((peak - mu) / sigma)) <= 1.0;
     }
 
-    private double zMass() {
-        double alpha = alpha();
-        double beta = beta();
-        double phiA = Double.isInfinite(alpha) && alpha < 0.0 ? 0.0 : Normal.cdf(alpha);
-        double phiB = Double.isInfinite(beta) && beta > 0.0 ? 1.0 : Normal.cdf(beta);
-        return phiB - phiA;
+    // Log integral divided by the peak density on [lo, hi], in original units.
+    private double logWidth(double lo, double hi) {
+        double l = (lo - mu) / sigma;
+        double r = (hi - mu) / sigma;
+        double width = (hi - lo) / sigma;
+        if (narrow(lo, hi)) {
+            double peak = Math.clamp(-l, 0.0, width);
+            double sum = 0.0;
+            for (int i = 0; i < NODES.length; i++) {
+                double t = width * NODES[i];
+                sum += WEIGHTS[i] * Math.exp(-(t - peak) * (l + 0.5 * (t + peak)));
+            }
+            return Math.log(hi - lo) + Math.log(sum);
+        }
+        if (l < 0.0 && r > 0.0) {
+            return Math.log(sigma) + Math.log(Normal.cdf(r) - Normal.cdf(l)) - Normal.logPdf(0.0);
+        }
+        double z = Math.max(l, -r);
+        double relative = Math.exp(-width * (z + 0.5 * width));
+        return Math.log(sigma) + Math.log(Normal.millsRatio(z) - relative * Normal.millsRatio(Math.max(-l, r)));
+    }
+
+    private double logRelativeDensity(double x) {
+        double peak = Math.clamp(mu, a, b);
+        double dx = (x - peak) / sigma;
+        return -dx * ((peak - mu) / sigma + 0.5 * dx);
     }
 
     @Override
@@ -93,74 +117,154 @@ public value record TruncatedNormalDistribution(double mu, double sigma, double 
         if (Double.isNaN(x)) {
             throw new IllegalArgumentException("x must not be NaN");
         }
-        if (x < a || x > b) {
-            return 0.0;
-        }
-        double z = (x - mu) / sigma;
-        return Normal.pdf(z) / (sigma * zMass());
+        return Math.exp(logPdf(x));
     }
 
     @Override
     public double cdf(double x) {
-        if (Double.isNaN(x)) {
-            throw new IllegalArgumentException("x must not be NaN");
-        }
-        if (x <= a) {
-            return 0.0;
-        }
-        if (x >= b) {
-            return 1.0;
-        }
-        double alpha = alpha();
-        double z = zMass();
-        double phiA = Double.isInfinite(alpha) && alpha < 0.0 ? 0.0 : Normal.cdf(alpha);
-        return (Normal.cdf((x - mu) / sigma) - phiA) / z;
+        return probability(x, false, centralMass());
     }
 
     @Override
     public double ccdf(double x) {
-        return 1.0 - cdf(x);
+        return probability(x, true, centralMass());
+    }
+
+    // A wide interval straddling the mode has an accurately representable
+    // mass. Keep a direct path unless the requested numerator cancels.
+    private double centralMass() {
+        return a <= mu && mu <= b && b - a >= sigma
+            ? Normal.cdf(beta()) - Normal.cdf(alpha()) : 0.0;
+    }
+
+    private double probability(double x, boolean upper, double mass) {
+        if (mass > 0.0 && x > a && x < b) {
+            double z = (x - mu) / sigma;
+            double tail = upper ? Normal.ccdf(z) : Normal.cdf(z);
+            double endpoint = upper ? Normal.ccdf(beta()) : Normal.cdf(alpha());
+            if (tail > 2.0 * endpoint) return Math.min(1.0, (tail - endpoint) / mass);
+        }
+        return Math.exp(logProbability(x, upper));
+    }
+
+    @Override
+    public double logCdf(double x) {
+        return logProbability(x, false);
+    }
+
+    @Override
+    public double logCcdf(double x) {
+        return logProbability(x, true);
+    }
+
+    private double logProbability(double x, boolean upper) {
+        if (Double.isNaN(x)) {
+            throw new IllegalArgumentException("x must not be NaN");
+        }
+        if (x <= a) return upper ? 0.0 : Double.NEGATIVE_INFINITY;
+        if (x >= b) return upper ? Double.NEGATIVE_INFINITY : 0.0;
+        // Normalise the two pieces together, retaining even sub-ulp complements.
+        double odds = logWidth(x, b) - logWidth(a, x);
+        odds += x >= mu ? logRelativeDensity(x) : -logRelativeDensity(x);
+        if (upper) odds = -odds;
+        return -Math.max(odds, 0.0) - Math.log1p(Math.exp(-Math.abs(odds)));
     }
 
     @Override
     public double quantile(double probability) {
-        validateProbability(probability);
-        if (probability == 0.0) return a;
-        if (probability == 1.0) return b;
-        double alpha = alpha();
-        double phiA = Double.isInfinite(alpha) && alpha < 0.0 ? 0.0 : Normal.cdf(alpha);
-        double z = zMass();
-        double target = phiA + probability * z;
-        return mu + sigma * Normal.inv(target);
+        return inverse(probability, false);
     }
 
     @Override
     public double quantileUpperTail(double probability) {
-        return quantile(1.0 - probability);
+        return inverse(probability, true);
+    }
+
+    private double inverse(double p, boolean upper) {
+        double left = Normal.cdf(alpha());
+        double right = Normal.ccdf(beta());
+        return inverse(p, upper, left, right, inverseMass(left, right));
+    }
+
+    private double inverseMass(double left, double right) {
+        if (narrow(a, b)) return 0.0;
+        return alpha() >= 0 ? Normal.ccdf(alpha()) - right : Normal.cdf(beta()) - left;
+    }
+
+    private double inverse(double p, boolean upper, double left, double right, double mass) {
+        validateProbability(p);
+        if (p == 0.0) return upper ? b : a;
+        if (p == 1.0) return upper ? a : b;
+        if (p > 0.5) {
+            p = 1.0 - p;
+            upper = !upper;
+        }
+        // Do not add a tiny probability to a finite endpoint's CDF.
+        if (mass > 0.0 && (p >= 1e-6 || Double.isInfinite(upper ? b : a))) {
+            double lower = left + (upper ? 1.0 - p : p) * mass;
+            double higher = right + (upper ? p : 1.0 - p) * mass;
+            if (Math.min(lower, higher) >= Double.MIN_NORMAL) {
+                double z = lower <= higher ? Normal.inv(lower) : Normal.invUpperTail(higher);
+                return Math.clamp(Math.fma(sigma, z, mu), a, b);
+            }
+        }
+        // Beyond 40 standard deviations from the peak the tail is below MIN_VALUE.
+        double peak = Math.clamp(mu, a, b);
+        double lo = Math.max(Math.max(a, -Double.MAX_VALUE), Math.fma(-40.0, sigma, peak));
+        double hi = Math.min(Math.min(b, Double.MAX_VALUE), Math.fma(40.0, sigma, peak));
+        double target = Math.log(p);
+        while (true) {
+            double x = 0.5 * lo + 0.5 * hi;
+            if (x <= lo || x >= hi) return upper ? lo : hi;
+            double value = logProbability(x, upper);
+            if (value == target) return x;
+            if ((value < target) != upper) lo = x;
+            else hi = x;
+        }
     }
 
     @Override
     public double mean() {
-        double alpha = alpha();
-        double beta = beta();
-        double z = zMass();
-        double phiAlpha = Double.isInfinite(alpha) ? 0.0 : Normal.pdf(alpha);
-        double phiBeta = Double.isInfinite(beta) ? 0.0 : Normal.pdf(beta);
-        return mu + sigma * (phiAlpha - phiBeta) / z;
+        return moment(false);
     }
 
     @Override
     public double variance() {
-        double alpha = alpha();
-        double beta = beta();
-        double z = zMass();
-        double phiAlpha = Double.isInfinite(alpha) ? 0.0 : Normal.pdf(alpha);
-        double phiBeta = Double.isInfinite(beta) ? 0.0 : Normal.pdf(beta);
-        // Handle infinite endpoints: if alpha -> -inf, alpha * phi(alpha) -> 0.
-        double aPhi = Double.isInfinite(alpha) ? 0.0 : alpha * phiAlpha;
-        double bPhi = Double.isInfinite(beta) ? 0.0 : beta * phiBeta;
-        double ratio = (phiAlpha - phiBeta) / z;
-        return sigma * sigma * (1.0 + (aPhi - bPhi) / z - ratio * ratio);
+        return moment(true);
+    }
+
+    private double moment(boolean variance) {
+        double l = alpha(), r = beta();
+        if (l < 0 && r > 0 && !narrow(a, b)) {
+            double mass = Normal.cdf(r) - Normal.cdf(l);
+            double shift = (Normal.pdf(l) - Normal.pdf(r)) / mass;
+            if (!variance) return Math.fma(sigma, shift, mu);
+            double left = Double.isInfinite(l) ? 0 : l * Normal.pdf(l);
+            double right = Double.isInfinite(r) ? 0 : r * Normal.pdf(r);
+            return (1 + (left - right) / mass - shift * shift) * sigma * sigma;
+        }
+        // Integrate offsets from the nearer endpoint, not differences of large raw moments.
+        // Beyond min(10, 50/z) the relative density is at most exp(-50).
+        boolean reflect = r < 0;
+        double z = reflect ? -r : l;
+        double width = (b - a) / sigma;
+        double span = Math.min(width, Math.min(10.0, 50.0 / Math.max(1.0, z)));
+        int panels = Math.max(1, (int) Math.ceil(span * Math.max(1.0, z)));
+        double m0 = 0, m1 = 0, m2 = 0;
+        for (int j = 0; j < panels; j++) {
+            for (int i = 0; i < NODES.length; i++) {
+                double t = (j + NODES[i]) / panels;
+                double x = span * t;
+                double w = WEIGHTS[i] * Math.exp(-x * (z + 0.5 * x));
+                m0 += w;
+                m1 += w * t;
+                m2 += w * t * t;
+            }
+        }
+        double scale = span == width ? b - a : span * sigma;
+        double shift = m1 / m0;
+        if (variance) return (m2 / m0 - shift * shift) * scale * scale;
+        return Math.fma(reflect ? -scale : scale, shift, reflect ? b : a);
     }
 
     // ---------------------------------------------------------------
@@ -172,31 +276,41 @@ public value record TruncatedNormalDistribution(double mu, double sigma, double 
         if (Double.isNaN(x) || x < a || x > b) {
             return Double.NEGATIVE_INFINITY;
         }
-        double z = (x - mu) / sigma;
-        return Normal.logPdf(z) - Math.log(sigma) - logZ();
+        return logRelativeDensity(x) - logWidth(a, b);
     }
 
     @Override
     public void batch(Metric metric, double[] x, int xOff, int xStride, int n,
                             double[] out, int outOff) {
-        if (metric == Metric.LOG_PDF) {
-            if (n == 0) return;
+        if (n == 0) return;
+        if (metric == Metric.CDF || metric == Metric.CCDF) {
+            double mass = centralMass();
+            for (int i = 0; i < n; i++) {
+                out[outOff + i] = probability(x[xOff + i * xStride], metric == Metric.CCDF, mass);
+            }
+        } else if (metric == Metric.QUANTILE) {
+            double left = Normal.cdf(alpha());
+            double right = Normal.ccdf(beta());
+            double mass = inverseMass(left, right);
+            for (int i = 0; i < n; i++) {
+                out[outOff + i] = inverse(x[xOff + i * xStride], false, left, right, mass);
+            }
+        } else if (metric == Metric.LOG_PDF || metric == Metric.PDF) {
             final double lo = a;
             final double hi = b;
-            final double m = mu;
-            final double s = sigma;
-            final double invS = 1.0 / s;
-            final double shift = -Math.log(s) - logZ();
+            final double shift = logWidth(a, b);
             for (int i = 0; i < n; i++) {
                 double v = x[xOff + i * xStride];
                 double r;
                 if (Double.isNaN(v) || v < lo || v > hi) {
                     r = Double.NEGATIVE_INFINITY;
                 } else {
-                    double z = (v - m) * invS;
-                    r = Normal.logPdf(z) + shift;
+                    r = logRelativeDensity(v) - shift;
                 }
-                out[outOff + i] = r;
+                if (metric == Metric.PDF && Double.isNaN(v)) {
+                    throw new IllegalArgumentException("x must not be NaN");
+                }
+                out[outOff + i] = metric == Metric.PDF ? Math.exp(r) : r;
             }
         } else {
             ContinuousDistribution.super.batch(metric, x, xOff, xStride, n, out, outOff);
@@ -205,120 +319,58 @@ public value record TruncatedNormalDistribution(double mu, double sigma, double 
 
     @Override
     public double sample(RandomGenerator g) {
+        if (narrow(a, b)) return drawUniform(g);
         double alpha = alpha();
         double beta = beta();
-        double standard = drawStandardised(g, alpha, beta);
-        return mu + sigma * standard;
+        double rate = tailRate(alpha, beta);
+        return draw(g, alpha, beta, rate);
     }
 
     @Override
     public void sample(RandomGenerator g, int n, double[] out, int off, int stride) {
         if (n == 0) return;
+        if (narrow(a, b)) {
+            for (int i = 0; i < n; i++) out[off + i * stride] = drawUniform(g);
+            return;
+        }
         final double alpha = alpha();
         final double beta = beta();
-        final double m = mu;
-        final double s = sigma;
-        final int branch = selectBranch(alpha, beta);
-        double lambdaStar = 0.0;
-        double negAlpha = 0.0;
-        double negBeta = 0.0;
-        if (branch == BRANCH_LEFT_TAIL) {
-            lambdaStar = (alpha + Math.sqrt(alpha * alpha + 4.0)) / 2.0;
-        } else if (branch == BRANCH_RIGHT_TAIL) {
-            negAlpha = -beta;
-            negBeta = -alpha;
-            lambdaStar = (negAlpha + Math.sqrt(negAlpha * negAlpha + 4.0)) / 2.0;
-        }
+        final double rate = tailRate(alpha, beta);
         for (int i = 0; i < n; i++) {
-            double standard;
-            switch (branch) {
-                case BRANCH_BOTH_INFINITE:
-                    standard = g.nextGaussian();
-                    break;
-                case BRANCH_CENTRAL:
-                    standard = drawCentralRejection(g, alpha, beta);
-                    break;
-                case BRANCH_LEFT_TAIL:
-                    standard = drawLeftTail(g, alpha, beta, lambdaStar);
-                    break;
-                case BRANCH_RIGHT_TAIL:
-                    standard = -drawLeftTail(g, negAlpha, negBeta, lambdaStar);
-                    break;
-                default:
-                    throw new AssertionError("unreachable branch: " + branch);
-            }
-            out[off + i * stride] = m + s * standard;
+            out[off + i * stride] = draw(g, alpha, beta, rate);
         }
     }
 
-    // ---------------------------------------------------------------
-    // Robert (1995) standardised draw
-    // ---------------------------------------------------------------
-
-    private static final int BRANCH_BOTH_INFINITE = 0;
-    private static final int BRANCH_CENTRAL = 1;
-    private static final int BRANCH_LEFT_TAIL = 2;
-    private static final int BRANCH_RIGHT_TAIL = 3;
-
-    private static int selectBranch(double alpha, double beta) {
-        boolean aNegInf = Double.isInfinite(alpha) && alpha < 0.0;
-        boolean bPosInf = Double.isInfinite(beta) && beta > 0.0;
-        if (aNegInf && bPosInf) {
-            return BRANCH_BOTH_INFINITE;
-        }
-        if (alpha > 0.0) {
-            return BRANCH_LEFT_TAIL;
-        }
-        if (beta < 0.0) {
-            return BRANCH_RIGHT_TAIL;
-        }
-        // alpha <= 0 <= beta (one or both may be infinite on an unbounded side)
-        return BRANCH_CENTRAL;
+    private static double tailRate(double alpha, double beta) {
+        double z = Math.max(alpha, -beta);
+        return z > 0.0 ? 0.5 * z + Math.hypot(0.5 * z, 1.0) : 0.0;
     }
 
-    private static double drawStandardised(RandomGenerator g, double alpha, double beta) {
-        int branch = selectBranch(alpha, beta);
-        switch (branch) {
-            case BRANCH_BOTH_INFINITE:
-                return g.nextGaussian();
-            case BRANCH_CENTRAL:
-                return drawCentralRejection(g, alpha, beta);
-            case BRANCH_LEFT_TAIL: {
-                double lambdaStar = (alpha + Math.sqrt(alpha * alpha + 4.0)) / 2.0;
-                return drawLeftTail(g, alpha, beta, lambdaStar);
-            }
-            case BRANCH_RIGHT_TAIL: {
-                double negAlpha = -beta;
-                double negBeta = -alpha;
-                double lambdaStar = (negAlpha + Math.sqrt(negAlpha * negAlpha + 4.0)) / 2.0;
-                return -drawLeftTail(g, negAlpha, negBeta, lambdaStar);
-            }
-            default:
-                throw new AssertionError("unreachable branch: " + branch);
+    private double draw(RandomGenerator g, double alpha, double beta, double rate) {
+        if (rate == 0.0) {
+            double z;
+            do {
+                z = g.nextGaussian();
+            } while (z < alpha || z > beta);
+            return Math.clamp(mu + sigma * z, a, b);
         }
-    }
-
-    private static double drawCentralRejection(RandomGenerator g, double alpha, double beta) {
+        // Robert's envelope, reflected when beta < 0. Since rate - z = 1/rate,
+        // the acceptance test and the sample need only the endpoint offset.
+        double width = (b - a) / sigma;
         while (true) {
-            double z = g.nextGaussian();
-            if (z >= alpha && z <= beta) {
-                return z;
+            double offset = -Math.log(g.nextDouble()) / rate;
+            double diff = offset - 1.0 / rate;
+            if (g.nextDouble() < Math.exp(-0.5 * diff * diff) && offset <= width) {
+                return alpha > 0 ? Math.min(b, Math.fma(sigma, offset, a))
+                                 : Math.max(a, Math.fma(-sigma, offset, b));
             }
         }
     }
 
-    private static double drawLeftTail(RandomGenerator g, double alpha, double beta, double lambdaStar) {
+    private double drawUniform(RandomGenerator g) {
         while (true) {
-            double u1 = g.nextDouble();
-            double x = alpha - Math.log(u1) / lambdaStar;
-            double u2 = g.nextDouble();
-            double diff = x - lambdaStar;
-            double rho = Math.exp(-0.5 * diff * diff);
-            if (u2 <= rho) {
-                if (x <= beta) {
-                    return x;
-                }
-            }
+            double x = Math.fma(b - a, g.nextDouble(), a);
+            if (g.nextDouble() <= Math.exp(logRelativeDensity(x))) return x;
         }
     }
 
