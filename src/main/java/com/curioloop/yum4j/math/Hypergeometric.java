@@ -2411,14 +2411,22 @@ public final class Hypergeometric {
     }
 
     private static double cylBesselIShrinkageRate(double z) {
-        return switch (z) {
-            case double v when v < -160.0 -> 1.0;
-            case double v when v < -40.0 -> 0.75;
-            case double v when v < -20.0 -> 0.5;
-            case double v when v < -7.0 -> 0.25;
-            case double v when v < -2.0 -> 0.1;
-            default -> 0.05;
-        };
+        if (z < -160.0) {
+            return 1.0;
+        }
+        if (z < -40.0) {
+            return 0.75;
+        }
+        if (z < -20.0) {
+            return 0.5;
+        }
+        if (z < -7.0) {
+            return 0.25;
+        }
+        if (z < -2.0) {
+            return 0.1;
+        }
+        return 0.05;
     }
 
     private static boolean canUseOneFOneRational(double a, double b, double z) {

@@ -26,7 +26,7 @@ The name is intentionally simple: **Yet Useful Math**. The useful parts include:
 
 ## Requirements
 
-- Java 27 with preview features enabled
+- [OpenJDK 28 Early Access](https://jdk.java.net/28/) with preview features enabled (`--enable-preview`)
 - `jdk.incubator.vector` available for vectorized numerical kernels
 
 ## Installation
